@@ -13,7 +13,7 @@ log = logging.getLogger(__name__)
 
 
 def build_system(*, chat_title: str | None, is_private: bool, speaker: str, speaker_is_owner: bool,
-                 facts: list[FactView]) -> str:
+                 facts: list[FactView], voice_reply: bool = False, voice_available: bool = False) -> str:
     owner = settings.owner_name
     where = "a private chat" if is_private else f'the Telegram group "{chat_title or "group"}"'
     lines = [
@@ -34,6 +34,18 @@ def build_system(*, chat_title: str | None, is_private: bool, speaker: str, spea
             f"Do not share {owner}'s personal details (phone, address, health, money, relationships, "
             f"private plans) with others unless {owner} asks you to in this chat.",
         ]
+    if voice_reply:
+        lines.append(
+            "Your reply will be turned into a voice note with ElevenLabs and sent as audio, in the owner's chosen "
+            "voice. So write it to be heard: natural spoken sentences, no lists, links, emoji or symbols, numbers "
+            "written as words where it helps. Never say you can't speak or send audio. If the person asks you to "
+            "read, say or TTS a given text, reply with exactly that text (lightly cleaned up for speaking) and nothing else."
+        )
+    elif voice_available:
+        lines.append(
+            "You can also answer with a voice note (ElevenLabs TTS): it happens when the person sends a voice "
+            "message or asks for a voice/audio reply. Never claim you can't send audio."
+        )
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     lines.append(f"Current time: {now}.")
     if facts:

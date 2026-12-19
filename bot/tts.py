@@ -19,7 +19,8 @@ MAX_CHARS = 4500  # eleven_v3 takes up to 5000 characters per request
 CURRENT: dict[str, str] = {"voice_id": "", "name": ""}
 
 ASK_VOICE = re.compile(
-    r"ovozli|ovoz bilan|ovozda|audio(da)?\s*(javob|yubor)|голосов|голосом|voice (message|reply|note)|reply in voice",
+    r"\btts\b|ovozli|ovoz bilan|ovozda|ovozga|ovozingda|o'qib ber|aytib ber|audio|голосов|голосом|озвуч|"
+    r"voice|out loud|read (it|this) aloud|say it",
     re.IGNORECASE,
 )
 
@@ -93,9 +94,9 @@ async def want_voice(text: str, from_voice: bool) -> bool:
     if not enabled() or not CURRENT["voice_id"]:
         return False
     m = await mode()
-    if m == "off":
-        return False
-    return m == "on" or from_voice or bool(ASK_VOICE.search(text))
+    want = m != "off" and (m == "on" or from_voice or bool(ASK_VOICE.search(text.replace("’", "'"))))
+    log.info("Voice reply: %s (mode %s, from voice %s)", "yes" if want else "no", m, from_voice)
+    return want
 
 
 def _clean_for_speech(text: str) -> str:

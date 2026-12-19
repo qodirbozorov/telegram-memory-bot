@@ -223,9 +223,9 @@ async def on_owner_document(m: Message, bot: Bot) -> None:
 
 
 # ---------------- voice replies ----------------
-async def _deliver(m: Message, bot: Bot, answer: str, asked: str, from_voice: bool) -> None:
+async def _deliver(m: Message, bot: Bot, answer: str, voice_reply: bool) -> None:
     """Send the answer as a voice note when wanted (and as text too if long or if the voice fails)."""
-    if await tts.want_voice(asked, from_voice):
+    if voice_reply:
         try:
             async with ChatActionSender.record_voice(chat_id=m.chat.id, bot=bot):
                 ogg = await tts.synthesize(answer)
@@ -234,6 +234,7 @@ async def _deliver(m: Message, bot: Bot, answer: str, asked: str, from_voice: bo
                 await m.answer_voice(file)
             else:
                 await m.reply_voice(file)
+            log.info("Voice reply sent (%d chars, voice %s, %d KB).", len(answer), tts.CURRENT["name"], len(ogg) // 1024)
             if len(answer) > settings.voice_text_too_over:
                 await _send_long(m, answer, reply=False)
             return
@@ -402,8 +403,10 @@ async def _handle_text(m: Message, bot: Bot, text: str, from_voice: bool = False
                              speaker_id=speaker_id, participant_ids=participants)
     query = " ".join(h.text for h in history[-6:])
     facts = memory.relevant(query, visible)
+    voice_reply = await tts.want_voice(text, from_voice)
     system = brain.build_system(chat_title=m.chat.title, is_private=is_private, speaker=speaker,
-                                speaker_is_owner=is_owner, facts=facts)
+                                speaker_is_owner=is_owner, facts=facts, voice_reply=voice_reply,
+                                voice_available=tts.enabled() and bool(tts.CURRENT["voice_id"]))
     messages = brain.build_messages(history, is_private)
 
     try:
@@ -414,7 +417,7 @@ async def _handle_text(m: Message, bot: Bot, text: str, from_voice: bool = False
         await m.reply("Hozir javob bera olmadim (API xatosi). Birozdan keyin qayta yozing.")
         return
 
-    await _deliver(m, bot, answer, text, from_voice)
+    await _deliver(m, bot, answer, voice_reply)
     await save_message(m.chat.id, ME["id"], "assistant", "assistant", answer)
     _spawn(prune_history(m.chat.id))
 
