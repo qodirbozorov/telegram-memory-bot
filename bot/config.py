@@ -10,6 +10,22 @@ from dotenv import load_dotenv
 ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env")
 
+# Other spellings people use for the same setting. The first name is the one the code reads;
+# if it is empty, the first filled alias is copied into it (the Anthropic SDK reads ANTHROPIC_API_KEY itself).
+ALIASES = {
+    "TELEGRAM_BOT_TOKEN": ["BOT_TOKEN", "TELEGRAM_TOKEN", "TG_BOT_TOKEN", "TOKEN"],
+    "ANTHROPIC_API_KEY": ["ANTROPHIC_API_KEY", "ANTROPIC_API_KEY", "ANTHROPIC_KEY", "CLAUDE_API_KEY"],
+    "ELEVENLABS_API_KEY": ["ELEVEN_API_KEY", "ELEVENLABS_KEY", "ELEVEN_LABS_API_KEY", "XI_API_KEY"],
+    "OWNER_ID": ["ADMIN_ID", "TELEGRAM_OWNER_ID"],
+    "DATABASE_URL": ["POSTGRES_URL", "DB_URL"],
+}
+for _main, _alts in ALIASES.items():
+    if not os.getenv(_main, "").strip():
+        for _alt in _alts:
+            if os.getenv(_alt, "").strip():
+                os.environ[_main] = os.environ[_alt].strip()
+                break
+
 
 def _bool(name: str, default: bool) -> bool:
     raw = os.getenv(name)
