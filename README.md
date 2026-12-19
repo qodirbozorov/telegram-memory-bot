@@ -52,6 +52,33 @@ voice isn't set up.
 - `VOICE_LANGUAGE=uz` forces a language, `VOICE_MAX_SECONDS` (default 600) caps the length,
   `ELEVENLABS_STT_MODEL` changes the model.
 
+## Voice replies
+
+With `ELEVENLABS_API_KEY` set, the bot can answer with a voice note (ElevenLabs text-to-speech,
+model `eleven_v3`, which speaks Uzbek and Russian). At start it uses `ELEVENLABS_VOICE_ID` if set,
+otherwise the voice you chose with `/voice_set`, otherwise your own saved (cloned/generated)
+voice from your ElevenLabs account. The log shows which voice it picked, by name.
+
+- `/voice auto` (default): voice reply when you send a voice message or ask for one
+  ("ovozli javob ber", "голосом"); `/voice on`: always; `/voice off`: never.
+- `/voices` lists your voices, `/voice_set <name>` picks one.
+- Replies longer than `VOICE_TEXT_TOO_OVER` characters (700) also come as text.
+- The Dockerfile installs ffmpeg to turn the audio into a Telegram voice note.
+
+## MCP connector (Claude can read and edit the memory)
+
+The same service answers MCP at `/mcp` (streamable HTTP, JSON replies). Tools: `search_memory`,
+`list_memory`, `add_memory`, `delete_memory`, `get_chat_history`, `send_voice_message` (voice note
+to the owner only). It is protected by `MCP_AUTH_TOKEN` (on Railway it is generated with
+`${{ secret(48) }}`, so nobody types it). Claude's custom connectors can't send headers, so the
+token goes in the address:
+
+    https://<your-railway-domain>/mcp/<MCP_AUTH_TOKEN>
+
+Copy the token from the service's Variables page (eye icon) and add the address in Claude under
+Settings > Connectors > Add custom connector. Other clients can call `/mcp` with
+`Authorization: Bearer <token>`. Treat the address like a password.
+
 ---
 
 ## 1. Deploy on Koyeb (free, webhook mode)
@@ -218,6 +245,9 @@ bot/brain.py      prompt building and the "what to remember" step
 bot/memory.py     fact storage, relevance search, chat history
 bot/llm.py        Claude API calls
 bot/voice.py      voice messages -> text (ElevenLabs)
+bot/tts.py        voice replies (ElevenLabs text-to-speech + ffmpeg)
+bot/mcp_core.py   MCP protocol (JSON-RPC)
+bot/mcp_server.py MCP tools and the /mcp endpoint
 bot/db.py         tables, Postgres/SQLite connection
 bot/importer.py   reads .md/.txt/.json memory files
 import_memory.py  command-line import

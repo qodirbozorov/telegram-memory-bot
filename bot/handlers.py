@@ -12,9 +12,10 @@ from aiogram.filters import Command, CommandObject
 from aiogram.types import BufferedInputFile, Message
 from aiogram.utils.chat_action import ChatActionSender
 
-from . import brain, llm, voice
+from . import brain, llm, tts, voice
 from .config import settings
 from .importer import parse_memory_file
+from .db import set_setting
 from .memory import clear_history, memory, prune_history, recent_messages, save_message
 
 log = logging.getLogger(__name__)
@@ -35,6 +36,8 @@ Faqat egasi uchun buyruqlar:
 /reset - shu chat tarixini tozalash (xotira qoladi)
 /chatid - chat va foydalanuvchi id'si
 /status - model, xotira hajmi
+/voice on|off|auto - ovozli javob
+/voices - ElevenLabs ovozlari, /voice_set <nomi> - tanlash
 
 Guruhda: meni @mention qiling yoki xabarimga reply qiling."""
 
@@ -219,6 +222,76 @@ async def on_owner_document(m: Message, bot: Bot) -> None:
     await _import_document(m, bot)
 
 
+# ---------------- voice replies ----------------
+async def _deliver(m: Message, bot: Bot, answer: str, asked: str, from_voice: bool) -> None:
+    """Send the answer as a voice note when wanted (and as text too if long or if the voice fails)."""
+    if await tts.want_voice(asked, from_voice):
+        try:
+            async with ChatActionSender.record_voice(chat_id=m.chat.id, bot=bot):
+                ogg = await tts.synthesize(answer)
+            file = BufferedInputFile(ogg, filename="javob.ogg")
+            if m.chat.type == ChatType.PRIVATE:
+                await m.answer_voice(file)
+            else:
+                await m.reply_voice(file)
+            if len(answer) > settings.voice_text_too_over:
+                await _send_long(m, answer, reply=False)
+            return
+        except Exception:  # noqa: BLE001
+            log.exception("Voice reply failed, sending text")
+    await _send_long(m, answer, reply=True)
+
+
+@router.message(Command("voice"), F.from_user.id == settings.owner_id)
+async def cmd_voice(m: Message, command: CommandObject) -> None:
+    arg = (command.args or "").strip().lower()
+    if not tts.enabled():
+        await m.answer("Ovozli javob uchun ELEVENLABS_API_KEY kerak.")
+        return
+    if arg in {"on", "off", "auto"}:
+        await set_setting("voice_mode", arg)
+    names = {"on": "doim ovozli", "off": "faqat matn", "auto": "ovozli xabarga ovoz bilan, so'rasangiz ovoz bilan"}
+    current = await tts.mode()
+    await m.answer(f"Ovozli javob: {current} ({names[current]}).\nOvoz: {tts.CURRENT['name'] or 'tanlanmagan'}\n"
+                   "O'zgartirish: /voice on | off | auto. Ovozlar: /voices")
+
+
+@router.message(Command("voices"), F.from_user.id == settings.owner_id)
+async def cmd_voices(m: Message) -> None:
+    if not tts.enabled():
+        await m.answer("Ovozli javob uchun ELEVENLABS_API_KEY kerak.")
+        return
+    try:
+        voices = await tts.list_voices()
+    except Exception:  # noqa: BLE001
+        log.exception("Listing voices failed")
+        await m.answer("ElevenLabs'dan ovozlar ro'yxatini ola olmadim.")
+        return
+    own = [v for v in voices if v["category"] in tts.OWN_CATEGORIES]
+    stock = [v for v in voices if v["category"] not in tts.OWN_CATEGORIES]
+    lines = [("✓ " if v["voice_id"] == tts.CURRENT["voice_id"] else "- ") + v["name"] for v in own]
+    text = "Sizning ovozlaringiz:\n" + ("\n".join(lines) if lines else "(yo'q)")
+    if stock:
+        text += "\n\nTayyor ovozlar: " + ", ".join(v["name"] for v in stock[:30])
+    text += "\n\nTanlash: /voice_set <nomi>"
+    await _send_long(m, text, reply=False)
+
+
+@router.message(Command("voice_set"), F.from_user.id == settings.owner_id)
+async def cmd_voice_set(m: Message, command: CommandObject) -> None:
+    name = (command.args or "").strip()
+    if not name:
+        await m.answer("Masalan: /voice_set Abduqodir. Ro'yxat: /voices")
+        return
+    try:
+        v = await tts.set_voice(name)
+    except Exception:  # noqa: BLE001
+        log.exception("Setting voice failed")
+        await m.answer("ElevenLabs bilan bog'lana olmadim.")
+        return
+    await m.answer(f"Endi ovoz: {v['name']}." if v else "Bunday ovoz topilmadi. Ro'yxat: /voices")
+
+
 # ---------------- normal messages ----------------
 def _mentions_me(m: Message, text: str) -> bool:
     uname = ME["username"].lower()
@@ -341,7 +414,7 @@ async def _handle_text(m: Message, bot: Bot, text: str, from_voice: bool = False
         await m.reply("Hozir javob bera olmadim (API xatosi). Birozdan keyin qayta yozing.")
         return
 
-    await _send_long(m, answer, reply=True)
+    await _deliver(m, bot, answer, text, from_voice)
     await save_message(m.chat.id, ME["id"], "assistant", "assistant", answer)
     _spawn(prune_history(m.chat.id))
 

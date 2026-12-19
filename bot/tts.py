@@ -1,0 +1,131 @@
+"""Voice replies: ElevenLabs Text-to-Speech -> Telegram voice note (OGG/Opus via ffmpeg)."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+
+import aiohttp
+
+from .config import settings
+from .db import get_setting, set_setting
+
+log = logging.getLogger(__name__)
+API = "https://api.elevenlabs.io/v1"
+OWN_CATEGORIES = {"cloned", "generated", "professional"}
+MAX_CHARS = 4500  # eleven_v3 takes up to 5000 characters per request
+
+# The voice in use: {"voice_id": ..., "name": ...}. Filled by choose_voice() at start-up.
+CURRENT: dict[str, str] = {"voice_id": "", "name": ""}
+
+ASK_VOICE = re.compile(
+    r"ovozli|ovoz bilan|ovozda|audio(da)?\s*(javob|yubor)|голосов|голосом|voice (message|reply|note)|reply in voice",
+    re.IGNORECASE,
+)
+
+
+def enabled() -> bool:
+    return bool(settings.elevenlabs_api_key)
+
+
+def _headers() -> dict:
+    return {"xi-api-key": settings.elevenlabs_api_key}
+
+
+async def list_voices() -> list[dict]:
+    """Voices in the account: [{voice_id, name, category}], your own ones first."""
+    timeout = aiohttp.ClientTimeout(total=30)
+    async with aiohttp.ClientSession(timeout=timeout) as s:
+        async with s.get(f"{API}/voices", headers=_headers()) as r:
+            if r.status != 200:
+                raise RuntimeError(f"ElevenLabs voices {r.status}: {(await r.text())[:200]}")
+            data = await r.json()
+    voices = [{"voice_id": v.get("voice_id", ""), "name": v.get("name", ""), "category": v.get("category", "")}
+              for v in data.get("voices", [])]
+    voices.sort(key=lambda v: v["category"] not in OWN_CATEGORIES)
+    return voices
+
+
+async def choose_voice() -> None:
+    """ELEVENLABS_VOICE_ID wins; then the voice picked with /voice_set; then your own saved voice."""
+    if not enabled():
+        return
+    try:
+        voices = await list_voices()
+    except Exception as e:  # noqa: BLE001
+        log.warning("Could not list ElevenLabs voices: %s", e)
+        voices = []
+    by_id = {v["voice_id"]: v for v in voices}
+    wanted = settings.elevenlabs_voice_id or await get_setting("voice_id")
+    if wanted:
+        CURRENT.update(voice_id=wanted, name=by_id.get(wanted, {}).get("name", wanted))
+    else:
+        own = [v for v in voices if v["category"] in OWN_CATEGORIES]
+        pick = (own or voices or [None])[0]
+        if pick:
+            CURRENT.update(voice_id=pick["voice_id"], name=pick["name"])
+    if CURRENT["voice_id"]:
+        log.info("Voice replies use the ElevenLabs voice: %s", CURRENT["name"])
+    else:
+        log.warning("No ElevenLabs voice found: voice replies are off until one is chosen with /voice_set.")
+
+
+async def set_voice(name_or_id: str) -> dict | None:
+    """Pick a voice by name (case-insensitive, start of name is enough) or by id; saved in the database."""
+    voices = await list_voices()
+    q = name_or_id.strip().lower()
+    match = next((v for v in voices if v["voice_id"] == name_or_id.strip()), None) \
+        or next((v for v in voices if v["name"].lower() == q), None) \
+        or next((v for v in voices if v["name"].lower().startswith(q)), None)
+    if not match:
+        return None
+    await set_setting("voice_id", match["voice_id"])
+    CURRENT.update(voice_id=match["voice_id"], name=match["name"])
+    return match
+
+
+async def mode() -> str:
+    m = (await get_setting("voice_mode")) or settings.voice_reply_mode
+    return m if m in {"auto", "on", "off"} else "auto"
+
+
+async def want_voice(text: str, from_voice: bool) -> bool:
+    if not enabled() or not CURRENT["voice_id"]:
+        return False
+    m = await mode()
+    if m == "off":
+        return False
+    return m == "on" or from_voice or bool(ASK_VOICE.search(text))
+
+
+def _clean_for_speech(text: str) -> str:
+    text = re.sub(r"https?://\S+", "", text)
+    text = re.sub(r"[*_`#>|]+", "", text)
+    return " ".join(text.split())[:MAX_CHARS]
+
+
+async def synthesize(text: str) -> bytes:
+    """Text -> OGG/Opus bytes ready for Telegram's send_voice."""
+    if not CURRENT["voice_id"]:
+        raise RuntimeError("no voice chosen")
+    body = {"text": _clean_for_speech(text), "model_id": settings.elevenlabs_tts_model}
+    timeout = aiohttp.ClientTimeout(total=180)
+    async with aiohttp.ClientSession(timeout=timeout) as s:
+        async with s.post(f"{API}/text-to-speech/{CURRENT['voice_id']}",
+                          params={"output_format": "mp3_44100_128"}, json=body, headers=_headers()) as r:
+            if r.status != 200:
+                raise RuntimeError(f"ElevenLabs TTS {r.status}: {(await r.text())[:300]}")
+            mp3 = await r.read()
+    return await _to_ogg_opus(mp3)
+
+
+async def _to_ogg_opus(mp3: bytes) -> bytes:
+    proc = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "pipe:0",
+        "-c:a", "libopus", "-b:a", "48k", "-ac", "1", "-ar", "48000", "-f", "ogg", "pipe:1",
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    )
+    out, err = await proc.communicate(mp3)
+    if proc.returncode != 0 or not out:
+        raise RuntimeError(f"ffmpeg failed: {err.decode(errors='replace')[:300]}")
+    return out

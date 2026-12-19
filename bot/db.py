@@ -54,6 +54,15 @@ class ChatMessage(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class BotSetting(Base):
+    """Small key/value settings the owner changes from Telegram (voice mode, chosen voice)."""
+
+    __tablename__ = "bot_settings"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(Text, default="")
+
+
 def _build_engine() -> AsyncEngine:
     url = settings.database_url
     if not url:
@@ -92,3 +101,19 @@ Session = async_sessionmaker(engine, expire_on_commit=False)
 async def init_db() -> None:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+
+
+async def get_setting(key: str, default: str = "") -> str:
+    async with Session() as s:
+        row = await s.get(BotSetting, key)
+    return row.value if row else default
+
+
+async def set_setting(key: str, value: str) -> None:
+    async with Session() as s:
+        row = await s.get(BotSetting, key)
+        if row:
+            row.value = value
+        else:
+            s.add(BotSetting(key=key, value=value))
+        await s.commit()

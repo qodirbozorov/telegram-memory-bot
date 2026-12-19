@@ -101,6 +101,17 @@ class Settings:
     # Longest voice message to transcribe, in seconds.
     voice_max_seconds: int = field(default_factory=lambda: _int("VOICE_MAX_SECONDS", 600))
 
+    # Voice replies (ElevenLabs Text-to-Speech). Empty voice id = your own saved voice from your account.
+    elevenlabs_voice_id: str = field(default_factory=lambda: os.getenv("ELEVENLABS_VOICE_ID", "").strip())
+    elevenlabs_tts_model: str = field(default_factory=lambda: os.getenv("ELEVENLABS_TTS_MODEL", "eleven_v3").strip())
+    # auto = answer in voice when you send a voice or ask for one; on = always; off = never. /voice changes it.
+    voice_reply_mode: str = field(default_factory=lambda: os.getenv("VOICE_REPLY_MODE", "auto").strip().lower())
+    # Replies longer than this are sent as text too (the voice note still comes).
+    voice_text_too_over: int = field(default_factory=lambda: _int("VOICE_TEXT_TOO_OVER", 700))
+
+    # Remote MCP connector (/mcp). 24+ random characters; empty = off.
+    mcp_auth_token: str = field(default_factory=lambda: os.getenv("MCP_AUTH_TOKEN", "").strip())
+
     # Memory behaviour
     auto_learn: bool = field(default_factory=lambda: _bool("AUTO_LEARN", True))
     learn_from: str = field(default_factory=lambda: os.getenv("LEARN_FROM", "owner").strip().lower())
