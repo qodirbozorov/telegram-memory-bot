@@ -30,7 +30,7 @@ Faqat egasi uchun buyruqlar:
 /forget <id> - satrni o'chirish
 /pin <id> - har doim ishlatiladigan qilish (/unpin)
 /private <id> - faqat shaxsiy chatda ishlatish (/public)
-/import - .md, .txt yoki .json faylni shu izoh bilan yuboring
+/import - keyin .md, .txt yoki .json faylni yuboring (shaxsiy chatda faylning o'zini yuborsa ham bo'ladi)
 /export - butun xotirani JSON qilib olish
 /reset - shu chat tarixini tozalash (xotira qoladi)
 /chatid - chat va foydalanuvchi id'si
@@ -169,8 +169,11 @@ async def cmd_export(m: Message) -> None:
                             caption=f"{len(data)} satr. Shu faylni /import bilan qayta yuklash mumkin.")
 
 
-@router.message(F.document, F.caption.startswith("/import"), F.from_user.id == settings.owner_id)
-async def cmd_import(m: Message, bot: Bot) -> None:
+IMPORT_EXT = (".md", ".txt", ".json", ".markdown")
+_waiting_import: set[int] = set()  # chats where the owner sent /import and the file comes next
+
+
+async def _import_document(m: Message, bot: Bot) -> None:
     doc = m.document
     if doc.file_size and doc.file_size > 2_000_000:
         await m.answer("Fayl juda katta (2 MB gacha).")
@@ -183,6 +186,37 @@ async def cmd_import(m: Message, bot: Bot) -> None:
         if await memory.add(p.content, scope="owner", source="import", pinned=p.pinned, private=p.private):
             added += 1
     await m.answer(f"Fayldan {len(parsed)} satr o'qildi, {added} tasi yangi qo'shildi. Jami: {memory.count()}.")
+
+
+def _looks_like_memory_file(m: Message) -> bool:
+    doc = m.document
+    name = (doc.file_name or "").lower()
+    return name.endswith(IMPORT_EXT) or (doc.mime_type or "").startswith(("text/", "application/json"))
+
+
+@router.message(Command("import", "input"), F.from_user.id == settings.owner_id)
+async def cmd_import(m: Message, bot: Bot) -> None:
+    # /import as the caption of a file, or /import (or /input) alone and the file right after.
+    if m.document:
+        await _import_document(m, bot)
+        return
+    _waiting_import.add(m.chat.id)
+    await m.answer("Xotira faylini (.md, .txt yoki .json) shu chatga yuboring, men uni yuklayman.")
+
+
+@router.message(F.document, F.from_user.id == settings.owner_id)
+async def on_owner_document(m: Message, bot: Bot) -> None:
+    # Any memory file you send in private chat is imported, with or without a caption.
+    # In a group only right after /import.
+    waiting = m.chat.id in _waiting_import
+    if not (waiting or m.chat.type == ChatType.PRIVATE):
+        return
+    if not _looks_like_memory_file(m):
+        if waiting:
+            await m.answer("Bu .md, .txt yoki .json fayl emas. Xotira faylini yuboring.")
+        return
+    _waiting_import.discard(m.chat.id)
+    await _import_document(m, bot)
 
 
 # ---------------- normal messages ----------------
