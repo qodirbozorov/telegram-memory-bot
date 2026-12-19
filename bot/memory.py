@@ -215,3 +215,24 @@ async def clear_history(chat_id: int) -> None:
 
 
 memory = MemoryStore()
+
+
+async def owner_style_examples(limit: int = 8) -> list[str]:
+    """A few of the owner's own recent typed messages, used only as a tone/length reference."""
+    if not settings.owner_id:
+        return []
+    async with Session() as s:
+        rows = (await s.execute(
+            select(ChatMessage.text).where(ChatMessage.user_id == settings.owner_id, ChatMessage.role == "user")
+            .order_by(ChatMessage.id.desc()).limit(60)
+        )).scalars().all()
+    out, seen = [], set()
+    for t in rows:
+        t = " ".join((t or "").split())
+        if not (8 <= len(t) <= 220) or t.startswith(("/", "[")) or t.lower() in seen:
+            continue
+        seen.add(t.lower())
+        out.append(t)
+        if len(out) >= limit:
+            break
+    return list(reversed(out))

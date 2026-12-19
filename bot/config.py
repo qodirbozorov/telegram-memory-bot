@@ -57,6 +57,8 @@ class Settings:
     chat_effort: str = field(default_factory=lambda: os.getenv("CHAT_EFFORT", "low").strip())
     memory_effort: str = field(default_factory=lambda: os.getenv("MEMORY_EFFORT", "low").strip())
     max_tokens: int = field(default_factory=lambda: _int("MAX_TOKENS", 4000))
+    # Chat replies (thinking counts too, so not too low). Brevity itself comes from the prompt.
+    chat_max_tokens: int = field(default_factory=lambda: _int("CHAT_MAX_TOKENS", 1500))
     # Server-side fallback if the main model declines a request (Claude API only).
     use_fallbacks: bool = field(default_factory=lambda: _bool("USE_FALLBACKS", True))
 

@@ -17,7 +17,8 @@ from . import brain, llm, tts, voice
 from .config import settings
 from .importer import parse_memory_file
 from .db import set_setting
-from .memory import clear_history, memory, prune_history, recent_messages, save_message
+from .memory import (clear_history, memory, owner_style_examples, prune_history, recent_messages,
+                     save_message)
 
 log = logging.getLogger(__name__)
 router = Router()
@@ -442,7 +443,8 @@ async def _handle_text(m: Message, bot: Bot, text: str, from_voice: bool = False
     voice_reply = await tts.want_voice(text, from_voice)
     system = brain.build_system(chat_title=m.chat.title, is_private=is_private, speaker=speaker,
                                 speaker_is_owner=is_owner, facts=facts, voice_reply=voice_reply,
-                                voice_available=tts.enabled() and bool(tts.CURRENT["voice_id"]))
+                                voice_available=tts.enabled() and bool(tts.CURRENT["voice_id"]),
+                                style_examples=await owner_style_examples())
     messages = brain.build_messages(history, is_private)
 
     try:

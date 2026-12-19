@@ -27,7 +27,7 @@ async def chat(system: str, messages: list[dict]) -> str:
     global _fallbacks_ok
     common = dict(
         model=settings.model,
-        max_tokens=settings.max_tokens,
+        max_tokens=settings.chat_max_tokens,
         system=system,
         messages=messages,
         output_config={"effort": settings.chat_effort},
