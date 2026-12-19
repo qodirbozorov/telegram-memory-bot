@@ -14,7 +14,7 @@ from .config import check_settings, settings
 from .db import init_db
 from .handlers import ME, router
 from .memory import memory
-from . import access, mcp_server, tts
+from . import access, mcp_server, tts, userbot
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("bot")
@@ -27,6 +27,8 @@ COMMANDS = [
     BotCommand(command="export", description="Xotirani yuklab olish"),
     BotCommand(command="chatid", description="Chat id"),
     BotCommand(command="voice", description="Ovozli javob: on/off/auto"),
+    BotCommand(command="connect", description="Telegram akkauntni ulash"),
+    BotCommand(command="sync", description="Sinxronlash holati"),
     BotCommand(command="voices", description="ElevenLabs ovozlari"),
 ]
 
@@ -39,6 +41,10 @@ async def _prepare(bot: Bot) -> None:
     me = await bot.get_me()
     ME["id"], ME["username"] = me.id, me.username or ""
     await bot.set_my_commands(COMMANDS)
+    try:
+        await userbot.start(bot_id=me.id)
+    except Exception:  # noqa: BLE001 - the bot must run even if the userbot can't
+        log.exception("Userbot did not start")
     log.info("Bot @%s ready. Memory: %d facts. Model: %s", ME["username"], memory.count(), settings.model)
 
 

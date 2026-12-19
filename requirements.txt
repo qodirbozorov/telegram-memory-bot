@@ -4,3 +4,5 @@ SQLAlchemy[asyncio]>=2.0.30
 asyncpg>=0.29
 aiosqlite>=0.20
 python-dotenv>=1.0
+telethon>=1.36,<2
+cryptography>=42

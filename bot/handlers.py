@@ -13,7 +13,7 @@ from aiogram.types import (BufferedInputFile, CallbackQuery, InlineKeyboardButto
                            Message)
 from aiogram.utils.chat_action import ChatActionSender
 
-from . import access, brain, llm, tts, voice
+from . import access, brain, llm, tts, userbot, voice
 from .config import settings
 from .importer import parse_memory_file
 from .db import set_setting
@@ -39,6 +39,7 @@ Faqat egasi uchun buyruqlar:
 /chatid - chat va foydalanuvchi id'si
 /status - model, xotira hajmi
 /allow @nom yoki id - boshqaga ham javob berish, /deny, /allowed - ro'yxat
+/connect - Telegram akkauntingizni ulash, /sync - holat, /disconnect
 /voice on|off|auto - ovozli javob
 /voices - ElevenLabs ovozlari, /voice_set <nomi> - tanlash
 
@@ -270,6 +271,85 @@ async def cmd_allowed(m: Message) -> None:
     await m.answer("Javob beradiganlarim:\n" + "\n".join(f"- {access.describe(e)}" for e in items))
 
 
+# ---------------- your own Telegram account (userbot) ----------------
+@router.message(Command("connect"), F.from_user.id == settings.owner_id, F.chat.type == ChatType.PRIVATE)
+async def cmd_connect(m: Message) -> None:
+    if not userbot.configured():
+        await m.answer("Avval Railway'da bot servisiga shu o'zgaruvchilarni qo'shing: "
+                       + ", ".join(userbot.missing_vars())
+                       + ". TG_API_ID va TG_API_HASH my.telegram.org > API development tools'da bo'ladi.")
+        return
+    old = userbot.LOGIN.pop("owner", None)
+    if old:
+        await old.cancel()
+    userbot.LOGIN["owner"] = userbot.Login()
+    await m.answer("Telegram akkauntingiz telefon raqamini yozing, masalan +998901234567. To'xtatish: /cancel")
+
+
+@router.message(Command("cancel"), F.from_user.id == settings.owner_id)
+async def cmd_cancel(m: Message) -> None:
+    lg = userbot.LOGIN.pop("owner", None)
+    if lg:
+        await lg.cancel()
+    await m.answer("To'xtatildi.")
+
+
+@router.message(Command("disconnect"), F.from_user.id == settings.owner_id, F.chat.type == ChatType.PRIVATE)
+async def cmd_disconnect(m: Message) -> None:
+    had = await userbot.disconnect()
+    await m.answer("Telegram akkauntingizdan chiqdim, sessiya o'chirildi. Saqlangan xabarlar bazada qoldi."
+                   if had else "Akkaunt ulanmagan edi.")
+
+
+@router.message(Command("sync"), F.from_user.id == settings.owner_id)
+async def cmd_sync(m: Message, command: CommandObject) -> None:
+    if (command.args or "").strip().lower() == "now":
+        await m.answer("Oxirgi chatlardan xotiraga yozyapman...")
+        try:
+            n = await userbot.extract_facts()
+        except Exception:  # noqa: BLE001
+            log.exception("Manual fact extraction failed")
+            await m.answer("Xotiraga yozishda xato bo'ldi.")
+            return
+        await m.answer(f"Tayyor: {n} ta yangi satr qo'shildi. Jami: {memory.count()}.")
+        return
+    await m.answer(await userbot.status_text())
+
+
+def _login_waiting(m: Message) -> bool:
+    lg = userbot.LOGIN.get("owner")
+    return bool(lg and lg.step in {"phone", "code", "password"} and m.from_user
+                and m.from_user.id == settings.owner_id and m.chat.type == ChatType.PRIVATE
+                and m.text and not m.text.startswith("/"))
+
+
+@router.message(_login_waiting)
+async def on_login_step(m: Message) -> None:
+    lg = userbot.LOGIN["owner"]
+    text = m.text.strip()
+    if lg.step in {"code", "password"}:
+        try:
+            await m.delete()  # never leave the code or password in the chat
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        if lg.step == "phone":
+            answer = await lg.start(text)
+        elif lg.step == "code":
+            answer = await lg.code(text)
+        else:
+            answer = await lg.password(text)
+    except Exception as e:  # noqa: BLE001
+        log.warning("Telegram login step failed: %s", type(e).__name__)
+        await lg.cancel()
+        userbot.LOGIN.pop("owner", None)
+        await m.answer(f"Ulanib bo'lmadi ({type(e).__name__}). /connect bilan qaytadan urinib ko'ring.")
+        return
+    if lg.step == "done":
+        userbot.LOGIN.pop("owner", None)
+    await m.answer(answer)
+
+
 # ---------------- voice replies ----------------
 async def _deliver(m: Message, bot: Bot, answer: str, voice_reply: bool) -> None:
     """Send the answer as a voice note when wanted (and as text too if long or if the voice fails)."""
@@ -495,11 +575,17 @@ async def _handle_text(m: Message, bot: Bot, text: str, from_voice: bool = False
                              speaker_id=speaker_id, participant_ids=participants)
     query = " ".join(h.text for h in history[-6:])
     facts = memory.relevant(query, visible)
+    tg_snips = []
+    if is_private and is_owner:
+        try:
+            tg_snips = await userbot.snippets_for(text)
+        except Exception:  # noqa: BLE001
+            log.exception("Telegram snippet search failed")
     voice_reply = await tts.want_voice(text, from_voice)
     system = brain.build_system(chat_title=m.chat.title, is_private=is_private, speaker=speaker,
                                 speaker_is_owner=is_owner, facts=facts, voice_reply=voice_reply,
                                 voice_available=tts.enabled() and bool(tts.CURRENT["voice_id"]),
-                                style_examples=await owner_style_examples())
+                                style_examples=await owner_style_examples(), telegram_snippets=tg_snips)
     messages = brain.build_messages(history, is_private)
 
     try:

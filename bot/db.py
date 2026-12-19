@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from sqlalchemy import BigInteger, Boolean, DateTime, Index, Integer, String, Text
+from sqlalchemy import BigInteger, Boolean, DateTime, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -52,6 +52,27 @@ class ChatMessage(Base):
     role: Mapped[str] = mapped_column(String(16))  # user | assistant
     text: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class TgMessage(Base):
+    """Messages from the owner's own Telegram account (userbot sync)."""
+
+    __tablename__ = "tg_messages"
+    __table_args__ = (
+        UniqueConstraint("chat_id", "msg_id", name="uq_tg_messages_chat_msg"),
+        Index("ix_tg_messages_date", "date"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    chat_id: Mapped[int] = mapped_column(BigInteger)
+    msg_id: Mapped[int] = mapped_column(BigInteger)
+    chat_title: Mapped[str] = mapped_column(String(256), default="")
+    chat_type: Mapped[str] = mapped_column(String(16), default="")  # private | group | channel
+    sender_id: Mapped[int] = mapped_column(BigInteger, default=0)
+    sender_name: Mapped[str] = mapped_column(String(256), default="")
+    outgoing: Mapped[bool] = mapped_column(Boolean, default=False)
+    date: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    text: Mapped[str] = mapped_column(Text, default="")
 
 
 class BotSetting(Base):
@@ -117,3 +138,19 @@ async def set_setting(key: str, value: str) -> None:
         else:
             s.add(BotSetting(key=key, value=value))
         await s.commit()
+
+
+async def save_tg_messages(rows: list[dict]) -> int:
+    """Insert synced messages, skipping ones already stored. Returns how many were new."""
+    if not rows:
+        return 0
+    if engine.dialect.name == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert
+        stmt = insert(TgMessage).values(rows).on_conflict_do_nothing(index_elements=["chat_id", "msg_id"])
+    else:
+        from sqlalchemy.dialects.sqlite import insert
+        stmt = insert(TgMessage).values(rows).on_conflict_do_nothing(index_elements=["chat_id", "msg_id"])
+    async with Session() as s:
+        res = await s.execute(stmt)
+        await s.commit()
+    return max(res.rowcount or 0, 0)
