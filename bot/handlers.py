@@ -13,7 +13,7 @@ from aiogram.types import (BufferedInputFile, CallbackQuery, InlineKeyboardButto
                            Message)
 from aiogram.utils.chat_action import ChatActionSender
 
-from . import brain, llm, tts, voice
+from . import access, brain, llm, tts, voice
 from .config import settings
 from .importer import parse_memory_file
 from .db import set_setting
@@ -38,6 +38,7 @@ Faqat egasi uchun buyruqlar:
 /reset - shu chat tarixini tozalash (xotira qoladi)
 /chatid - chat va foydalanuvchi id'si
 /status - model, xotira hajmi
+/allow @nom yoki id - boshqaga ham javob berish, /deny, /allowed - ro'yxat
 /voice on|off|auto - ovozli javob
 /voices - ElevenLabs ovozlari, /voice_set <nomi> - tanlash
 
@@ -77,14 +78,20 @@ def _group_allowed(m: Message) -> bool:
 # ---------------- commands ----------------
 @router.message(Command("start", "help"))
 async def cmd_help(m: Message) -> None:
-    if m.chat.type == ChatType.PRIVATE and not _is_owner(m) and not settings.allow_others_private:
-        await m.answer("Bu shaxsiy bot.")
-        return
-    await m.answer(HELP)
+    # The owner gets the full help; people he allowed get a short line; everyone else is ignored.
+    if _is_owner(m):
+        await m.answer(HELP)
+    elif m.from_user and (access.user_allowed(m.from_user) or access.chat_allowed(m.chat)
+                          or (m.chat.type == ChatType.PRIVATE and _may_use_private(m))):
+        await m.answer("Salom! Savolingizni yozing yoki ovozli xabar yuboring."
+                       + ("" if m.chat.type == ChatType.PRIVATE else " Guruhda meni @mention qiling yoki xabarimga reply qiling."))
 
 
 @router.message(Command("chatid"))
 async def cmd_chatid(m: Message) -> None:
+    # Open to anyone only until OWNER_ID is set (so the owner can find their id); then owner only.
+    if settings.owner_id and not _is_owner(m):
+        return
     await m.answer(f"chat_id: {m.chat.id}\nyour user id: {m.from_user.id if m.from_user else '?'}")
 
 
@@ -224,6 +231,45 @@ async def on_owner_document(m: Message, bot: Bot) -> None:
     await _import_document(m, bot)
 
 
+# ---------------- who else the bot answers ----------------
+@router.message(Command("allow"), F.from_user.id == settings.owner_id)
+async def cmd_allow(m: Message, command: CommandObject) -> None:
+    who = (command.args or "").strip()
+    if not who and m.reply_to_message and m.reply_to_message.from_user:
+        who = str(m.reply_to_message.from_user.id)
+    if not who:
+        await m.answer("Masalan: /allow @username, /allow 123456789 yoki guruh id'si -100123... "
+                       "(guruhda kimningdir xabariga reply qilib /allow yozsangiz ham bo'ladi)")
+        return
+    try:
+        e = await access.allow(who)
+    except ValueError:
+        await m.answer("Username (@nom) yoki raqamli id yozing.")
+        return
+    await m.answer(f"Endi javob beraman: {access.describe(e)}.\n"
+                   "Shaxsiy chatda hamma xabariga, guruhda @mention yoki reply qilsa. "
+                   "Sizning shaxsiy xotirangizni ko'rmaydi, buyruqlaringizni ishlata olmaydi.")
+
+
+@router.message(Command("deny"), F.from_user.id == settings.owner_id)
+async def cmd_deny(m: Message, command: CommandObject) -> None:
+    try:
+        e = await access.deny((command.args or "").strip())
+    except ValueError:
+        await m.answer("Masalan: /deny @username yoki /deny 123456789")
+        return
+    await m.answer(f"Olib tashlandi: {access.describe(e)}." if e else "Bu ro'yxatda yo'q. Ro'yxat: /allowed")
+
+
+@router.message(Command("allowed"), F.from_user.id == settings.owner_id)
+async def cmd_allowed(m: Message) -> None:
+    items = access.entries()
+    if not items:
+        await m.answer("Hozir faqat sizga javob beraman. Qo'shish: /allow @username")
+        return
+    await m.answer("Javob beradiganlarim:\n" + "\n".join(f"- {access.describe(e)}" for e in items))
+
+
 # ---------------- voice replies ----------------
 async def _deliver(m: Message, bot: Bot, answer: str, voice_reply: bool) -> None:
     """Send the answer as a voice note when wanted (and as text too if long or if the voice fails)."""
@@ -344,7 +390,13 @@ def _mentions_me(m: Message, text: str) -> bool:
 
 def _may_use_private(m: Message) -> bool:
     uid = m.from_user.id
-    return uid == settings.owner_id or settings.allow_others_private or uid in settings.allowed_user_ids
+    return (uid == settings.owner_id or settings.allow_others_private or uid in settings.allowed_user_ids
+            or access.user_allowed(m.from_user))
+
+
+def _allowed_here(m: Message) -> bool:
+    """Someone the owner allowed with /allow, or anyone in a group he allowed."""
+    return access.user_allowed(m.from_user) or access.chat_allowed(m.chat)
 
 
 @router.message(F.text | F.caption)
@@ -354,6 +406,7 @@ async def on_message(m: Message, bot: Bot) -> None:
         return
     if text.startswith("/"):
         return  # unknown command or a command meant for another bot
+    await access.observe(m.from_user, m.chat)
     await _handle_text(m, bot, text)
 
 
@@ -362,6 +415,7 @@ async def on_voice(m: Message, bot: Bot) -> None:
     """Voice notes, audio files and round videos: transcribe, then answer like a text message."""
     if not m.from_user or m.from_user.is_bot:
         return
+    await access.observe(m.from_user, m.chat)
     is_private = m.chat.type == ChatType.PRIVATE
     is_owner = m.from_user.id == settings.owner_id
     if is_private:
@@ -375,7 +429,7 @@ async def on_voice(m: Message, bot: Bot) -> None:
         mode = settings.group_mode
         # A voice can't @mention the bot, so in groups only voices that reply to the bot are transcribed
         # (or every voice when GROUP_MODE=all). This keeps ElevenLabs costs down.
-        if not (mode == "all" or (replied_to_me and (mode == "mention" or is_owner))):
+        if not (mode == "all" or (replied_to_me and (mode == "mention" or is_owner or _allowed_here(m)))):
             return
 
     if not settings.elevenlabs_api_key:
@@ -425,7 +479,8 @@ async def _handle_text(m: Message, bot: Bot, text: str, from_voice: bool = False
         if not _group_allowed(m):
             return
         mode = settings.group_mode
-        should_reply = (mode == "all" or (_mentions_me(m, text) and (mode == "mention" or is_owner)))
+        should_reply = (mode == "all" or (_mentions_me(m, text)
+                                          and (mode == "mention" or is_owner or _allowed_here(m))))
 
     if from_voice:
         text = f"[ovozli xabar] {text}"

@@ -20,7 +20,7 @@ from .config import settings
 from .db import ChatMessage, Session
 from .mcp_core import McpCore, ToolError
 from .memory import memory, normalize, save_message, stems
-from . import tts
+from . import access, tts
 
 log = logging.getLogger(__name__)
 core = McpCore()
@@ -195,6 +195,47 @@ async def send_voice_message(text: str, also_text: bool = False) -> dict:
     await save_message(settings.owner_id, msg.from_user.id if msg.from_user else 0, "assistant", "assistant",
                        f"[ovozli xabar, Claude orqali] {text}")
     return {"sent": True, "voice": tts.CURRENT["name"], "message_id": msg.message_id}
+
+
+@core.tool(
+    "list_allowed",
+    "People and groups (besides Abduqodir) the bot answers. In private chat it answers them always; in groups "
+    "when they @mention the bot or reply to it.",
+    {"type": "object", "properties": {}},
+)
+async def list_allowed() -> dict:
+    return {"allowed": [dict(e, text=access.describe(e)) for e in access.entries()]}
+
+
+@core.tool(
+    "allow_contact",
+    "Let the bot answer another person or a group: '@username', a user id, or a group id like -100123. "
+    "A @username gets its id when that person or group first writes. They never get the owner's private memory.",
+    {"type": "object", "properties": {"who": {"type": "string"}}, "required": ["who"]},
+    read_only=False,
+)
+async def allow_contact(who: str) -> dict:
+    try:
+        e = await access.allow(who)
+    except ValueError:
+        raise ToolError("Give a @username or a numeric id") from None
+    return {"allowed": access.describe(e)}
+
+
+@core.tool(
+    "deny_contact",
+    "Stop the bot answering a person or group added with allow_contact.",
+    {"type": "object", "properties": {"who": {"type": "string"}}, "required": ["who"]},
+    read_only=False,
+)
+async def deny_contact(who: str) -> dict:
+    try:
+        e = await access.deny(who)
+    except ValueError:
+        raise ToolError("Give a @username or a numeric id") from None
+    if not e:
+        raise ToolError("Not in the list")
+    return {"removed": access.describe(e)}
 
 
 # ---------------- HTTP ----------------

@@ -14,7 +14,7 @@ from .config import check_settings, settings
 from .db import init_db
 from .handlers import ME, router
 from .memory import memory
-from . import mcp_server, tts
+from . import access, mcp_server, tts
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("bot")
@@ -35,6 +35,7 @@ async def _prepare(bot: Bot) -> None:
     await init_db()
     await memory.load()
     await tts.choose_voice()
+    await access.load()
     me = await bot.get_me()
     ME["id"], ME["username"] = me.id, me.username or ""
     await bot.set_my_commands(COMMANDS)

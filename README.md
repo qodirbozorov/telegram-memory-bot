@@ -39,6 +39,22 @@ Until `OWNER_ID` is set it answers nobody except `/chatid`; after that `/chatid`
 
 Railway redeploys after you save variables. Check **Deployments → Logs** for `Bot @... ready`.
 
+## Answering other people (/allow)
+
+By default the bot answers only you. `/allow @username`, `/allow <user id>` or `/allow <group id>`
+adds someone (or a whole group); in a group you can also reply to a person's message with `/allow`.
+`/deny` removes, `/allowed` lists. The list lives in the database. A @username gets its id the first
+time that person or group writes (bots can't look usernames up).
+
+- Private chat: the bot answers an allowed person's every message.
+- Groups: it answers an allowed person (or anyone in an allowed group) when they @mention the bot or
+  reply to its message. That works with Telegram's group privacy mode on. Only if you want it to
+  react to its name without @ (`BOT_NAMES`) or to everything (`GROUP_MODE=all`) do you need to turn
+  privacy off in @BotFather (/setprivacy) or make the bot a group admin.
+- In groups with privacy mode on, write commands as `/allow@your_bot_name`.
+- Allowed people never see your private memory lines, can't use owner commands, and the bot doesn't
+  learn facts about you from them. MCP tools: `allow_contact`, `deny_contact`, `list_allowed`.
+
 ## Voice messages
 
 Voice notes, audio files and round videos are sent to ElevenLabs Speech-to-Text (`scribe_v2`),
