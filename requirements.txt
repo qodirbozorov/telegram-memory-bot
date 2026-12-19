@@ -1,0 +1,6 @@
+aiogram>=3.13,<4
+anthropic>=2.22
+SQLAlchemy[asyncio]>=2.0.30
+asyncpg>=0.29
+aiosqlite>=0.20
+python-dotenv>=1.0

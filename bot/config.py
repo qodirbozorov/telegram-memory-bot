@@ -1,0 +1,129 @@
+"""Settings, read from environment variables (or a .env file next to the project)."""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(ROOT / ".env")
+
+
+def _bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == "":
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _int(name: str, default: int) -> int:
+    raw = os.getenv(name, "").strip()
+    return int(raw) if raw else default
+
+
+def _id_set(name: str) -> set[int]:
+    raw = os.getenv(name, "")
+    return {int(x) for x in raw.replace(" ", "").split(",") if x}
+
+
+@dataclass(frozen=True)
+class Settings:
+    telegram_token: str = field(default_factory=lambda: os.getenv("TELEGRAM_BOT_TOKEN", "").strip())
+    # Your own Telegram numeric id. Only you can manage memory; see README for how to find it.
+    owner_id: int = field(default_factory=lambda: _int("OWNER_ID", 0))
+    owner_name: str = field(default_factory=lambda: os.getenv("OWNER_NAME", "Abduqodir").strip())
+
+    # The SDK reads ANTHROPIC_API_KEY itself. Change it in .env and restart: memory stays in the database.
+    model: str = field(default_factory=lambda: os.getenv("CLAUDE_MODEL", "claude-opus-5-5").strip())
+    memory_model: str = field(default_factory=lambda: os.getenv("MEMORY_MODEL", "").strip())
+    chat_effort: str = field(default_factory=lambda: os.getenv("CHAT_EFFORT", "low").strip())
+    memory_effort: str = field(default_factory=lambda: os.getenv("MEMORY_EFFORT", "low").strip())
+    max_tokens: int = field(default_factory=lambda: _int("MAX_TOKENS", 4000))
+    # Server-side fallback if the main model declines a request (Claude API only).
+    use_fallbacks: bool = field(default_factory=lambda: _bool("USE_FALLBACKS", True))
+
+    # How Telegram reaches the bot.
+    #   webhook (default): Telegram calls https://<your domain>/<path>. Needed on Koyeb, whose free
+    #                      instance sleeps after an hour without traffic; an incoming update wakes it.
+    #   polling: the bot asks Telegram for updates. Use this on your own PC.
+    mode: str = field(default_factory=lambda: os.getenv("BOT_MODE", "webhook").strip().lower())
+    # Public https base URL. On Koyeb it is filled in automatically from KOYEB_PUBLIC_DOMAIN.
+    webhook_base: str = field(
+        default_factory=lambda: (
+            os.getenv("WEBHOOK_URL", "").strip()
+            or (f"https://{os.getenv('KOYEB_PUBLIC_DOMAIN').strip()}" if os.getenv("KOYEB_PUBLIC_DOMAIN", "").strip() else "")
+            or (f"https://{os.getenv('RAILWAY_PUBLIC_DOMAIN').strip()}" if os.getenv("RAILWAY_PUBLIC_DOMAIN", "").strip() else "")
+        ).rstrip("/")
+    )
+    # Random string you choose. Telegram sends it back on every call so strangers can't post fake updates.
+    webhook_secret: str = field(default_factory=lambda: os.getenv("WEBHOOK_SECRET", "").strip())
+    port: int = field(default_factory=lambda: _int("PORT", 8000))
+
+    # Empty DATABASE_URL = local SQLite file data/memory.db
+    database_url: str = field(default_factory=lambda: os.getenv("DATABASE_URL", "").strip())
+
+    # Groups: "mention" (reply when @mentioned, replied to, or called by name),
+    #         "owner" (only when YOU mention it), "all" (every message; costly).
+    group_mode: str = field(default_factory=lambda: os.getenv("GROUP_MODE", "mention").strip().lower())
+    bot_names: tuple[str, ...] = field(
+        default_factory=lambda: tuple(
+            n.strip().lower() for n in os.getenv("BOT_NAMES", "").split(",") if n.strip()
+        )
+    )
+    allowed_group_ids: set[int] = field(default_factory=lambda: _id_set("ALLOWED_GROUP_IDS"))
+    # Private chats with people other than you (off by default so nobody else spends your credits).
+    allow_others_private: bool = field(default_factory=lambda: _bool("ALLOW_OTHERS_PRIVATE", False))
+    allowed_user_ids: set[int] = field(default_factory=lambda: _id_set("ALLOWED_USER_IDS"))
+
+    # Voice messages (ElevenLabs Speech-to-Text). Empty key = voice messages get a "not set up" reply.
+    elevenlabs_api_key: str = field(default_factory=lambda: os.getenv("ELEVENLABS_API_KEY", "").strip())
+    elevenlabs_stt_model: str = field(default_factory=lambda: os.getenv("ELEVENLABS_STT_MODEL", "scribe_v2").strip())
+    # Language code (e.g. uz, ru, en). Empty = detect automatically.
+    voice_language: str = field(default_factory=lambda: os.getenv("VOICE_LANGUAGE", "").strip())
+    # Longest voice message to transcribe, in seconds.
+    voice_max_seconds: int = field(default_factory=lambda: _int("VOICE_MAX_SECONDS", 600))
+
+    # Memory behaviour
+    auto_learn: bool = field(default_factory=lambda: _bool("AUTO_LEARN", True))
+    learn_from: str = field(default_factory=lambda: os.getenv("LEARN_FROM", "owner").strip().lower())
+    owner_memory_in_groups: bool = field(default_factory=lambda: _bool("OWNER_MEMORY_IN_GROUPS", True))
+    facts_per_prompt: int = field(default_factory=lambda: _int("FACTS_PER_PROMPT", 30))
+    history_messages: int = field(default_factory=lambda: _int("HISTORY_MESSAGES", 20))
+    language_hint: str = field(
+        default_factory=lambda: os.getenv(
+            "LANGUAGE_HINT", "Reply in the language the person writes in (usually Uzbek)."
+        ).strip()
+    )
+
+    @property
+    def extraction_model(self) -> str:
+        return self.memory_model or self.model
+
+
+settings = Settings()
+
+
+def check_settings() -> None:
+    missing = []
+    if not settings.telegram_token:
+        missing.append("TELEGRAM_BOT_TOKEN")
+    if missing:
+        raise SystemExit(f"Missing in .env: {', '.join(missing)}. Copy .env.example to .env and fill it in.")
+    if not settings.owner_id:
+        import logging
+        logging.getLogger("bot").warning(
+            "OWNER_ID is not set: the bot will only answer /chatid. Send it /chatid, put your id in OWNER_ID, restart."
+        )
+    if os.getenv("KOYEB_PUBLIC_DOMAIN") and not settings.database_url:
+        import logging
+        logging.getLogger("bot").warning(
+            "No DATABASE_URL on Koyeb: memory goes to a local file that is wiped on every restart. Set DATABASE_URL."
+        )
+    if settings.mode not in {"webhook", "polling"}:
+        raise SystemExit("BOT_MODE must be webhook or polling")
+    if settings.mode == "webhook" and settings.webhook_base and not settings.webhook_secret:
+        raise SystemExit("Set WEBHOOK_SECRET (any long random string, letters/digits/_/- only).")
+    if settings.group_mode not in {"mention", "owner", "all"}:
+        raise SystemExit("GROUP_MODE must be mention, owner or all")

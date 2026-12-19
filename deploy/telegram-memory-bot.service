@@ -1,0 +1,19 @@
+# Optional: run on a Linux server (e.g. a free VM) with systemd.
+# Copy the project to /opt/telegram-memory-bot, create .venv and .env there, then:
+#   sudo cp deploy/telegram-memory-bot.service /etc/systemd/system/
+#   sudo systemctl enable --now telegram-memory-bot
+[Unit]
+Description=Telegram memory bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=/opt/telegram-memory-bot
+Environment=BOT_MODE=polling
+ExecStart=/opt/telegram-memory-bot/.venv/bin/python -m bot
+Restart=always
+RestartSec=5
+User=ubuntu
+
+[Install]
+WantedBy=multi-user.target
