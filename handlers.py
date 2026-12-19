@@ -1,0 +1,322 @@
+"""Telegram handlers: commands for the owner, and replies in private chats and groups."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+
+from aiogram import Bot, F, Router
+from aiogram.enums import ChatType
+from aiogram.filters import Command, CommandObject
+from aiogram.types import BufferedInputFile, Message
+from aiogram.utils.chat_action import ChatActionSender
+
+from . import brain, llm, voice
+from .config import settings
+from .importer import parse_memory_file
+from .memory import clear_history, memory, prune_history, recent_messages, save_message
+
+log = logging.getLogger(__name__)
+router = Router()
+_background: set[asyncio.Task] = set()
+ME = {"id": 0, "username": ""}  # filled at startup
+
+HELP = """Men xotirasi bor Claude botman.
+
+Faqat egasi uchun buyruqlar:
+/remember <matn> - eslab qolish
+/memory [so'z] - xotiradagi satrlar (faqat shaxsiy chatda)
+/forget <id> - satrni o'chirish
+/pin <id> - har doim ishlatiladigan qilish (/unpin)
+/private <id> - faqat shaxsiy chatda ishlatish (/public)
+/import - .md, .txt yoki .json faylni shu izoh bilan yuboring
+/export - butun xotirani JSON qilib olish
+/reset - shu chat tarixini tozalash (xotira qoladi)
+/chatid - chat va foydalanuvchi id'si
+/status - model, xotira hajmi
+
+Guruhda: meni @mention qiling yoki xabarimga reply qiling."""
+
+
+def _is_owner(m: Message) -> bool:
+    return bool(m.from_user) and m.from_user.id == settings.owner_id
+
+
+def _name(m: Message) -> str:
+    u = m.from_user
+    if not u:
+        return "Unknown"
+    return (u.full_name or u.username or str(u.id)).strip()
+
+
+def _spawn(coro) -> None:
+    t = asyncio.create_task(coro)
+    _background.add(t)
+    t.add_done_callback(_background.discard)
+
+
+async def _send_long(m: Message, text: str, reply: bool) -> None:
+    chunks = [text[i:i + 4000] for i in range(0, len(text), 4000)] or ["…"]
+    for i, chunk in enumerate(chunks):
+        if reply and i == 0 and m.chat.type != ChatType.PRIVATE:
+            await m.reply(chunk)
+        else:
+            await m.answer(chunk)
+
+
+def _group_allowed(m: Message) -> bool:
+    return not settings.allowed_group_ids or m.chat.id in settings.allowed_group_ids
+
+
+# ---------------- commands ----------------
+@router.message(Command("start", "help"))
+async def cmd_help(m: Message) -> None:
+    # Only the owner (and, in private chat, users you allowed) get an answer; everyone else is ignored.
+    if _is_owner(m) or (m.chat.type == ChatType.PRIVATE and m.from_user and _may_use_private(m)):
+        await m.answer(HELP)
+
+
+@router.message(Command("chatid"))
+async def cmd_chatid(m: Message) -> None:
+    # Open to anyone only until OWNER_ID is set (so the owner can find their id); then owner only.
+    if settings.owner_id and not _is_owner(m):
+        return
+    await m.answer(f"chat_id: {m.chat.id}\nyour user id: {m.from_user.id if m.from_user else '?'}")
+
+
+@router.message(Command("status"), F.from_user.id == settings.owner_id)
+async def cmd_status(m: Message) -> None:
+    db = "Postgres" if settings.database_url and not settings.database_url.startswith("sqlite") else "SQLite"
+    await m.answer(
+        f"Model: {settings.model}\nXotira: {memory.count()} satr ({db})\n"
+        f"Rejim: {settings.mode}\nGuruh rejimi: {settings.group_mode}"
+    )
+
+
+@router.message(Command("remember"), F.from_user.id == settings.owner_id)
+async def cmd_remember(m: Message, command: CommandObject) -> None:
+    text = (command.args or "").strip()
+    if not text and m.reply_to_message:
+        text = m.reply_to_message.text or m.reply_to_message.caption or ""
+    if not text:
+        await m.answer("Masalan: /remember Men Samarqandda yashayman")
+        return
+    f = await memory.add(text, scope="owner", source="manual")
+    await m.answer(f"Eslab qoldim (#{f.id})." if f else "Bu allaqachon xotirada bor.")
+
+
+@router.message(Command("memory"), F.from_user.id == settings.owner_id)
+async def cmd_memory(m: Message, command: CommandObject) -> None:
+    if m.chat.type != ChatType.PRIVATE:
+        await m.answer("Xotirani faqat shaxsiy chatda ko'rsataman.")
+        return
+    q = (command.args or "").strip()
+    facts = memory.relevant(q, memory.all(), limit=50) if q else memory.all()[-50:]
+    if not facts:
+        await m.answer("Xotira bo'sh.")
+        return
+    lines = [
+        f"#{f.id}{' 📌' if f.pinned else ''}{' 🔒' if f.private else ''} [{f.scope}] {f.content}"
+        for f in facts
+    ]
+    await _send_long(m, f"{memory.count()} satrdan {len(facts)} tasi:\n\n" + "\n".join(lines), reply=False)
+
+
+async def _by_id(m: Message, command: CommandObject):
+    try:
+        fid = int((command.args or "").strip().lstrip("#"))
+    except ValueError:
+        await m.answer("Id raqamini yozing, masalan: /forget 12")
+        return None
+    if not memory.get(fid):
+        await m.answer(f"#{fid} topilmadi.")
+        return None
+    return fid
+
+
+@router.message(Command("forget"), F.from_user.id == settings.owner_id)
+async def cmd_forget(m: Message, command: CommandObject) -> None:
+    fid = await _by_id(m, command)
+    if fid and await memory.forget(fid):
+        await m.answer(f"#{fid} o'chirildi.")
+
+
+@router.message(Command("pin", "unpin", "private", "public"), F.from_user.id == settings.owner_id)
+async def cmd_flags(m: Message, command: CommandObject) -> None:
+    fid = await _by_id(m, command)
+    if not fid:
+        return
+    c = command.command
+    kw = {"pin": {"pinned": True}, "unpin": {"pinned": False},
+          "private": {"private": True}, "public": {"private": False}}[c]
+    await memory.update(fid, **kw)
+    await m.answer(f"#{fid}: {c} ✓")
+
+
+@router.message(Command("reset"), F.from_user.id == settings.owner_id)
+async def cmd_reset(m: Message) -> None:
+    await clear_history(m.chat.id)
+    await m.answer("Shu chat tarixi tozalandi. Uzoq muddatli xotira joyida.")
+
+
+@router.message(Command("export"), F.from_user.id == settings.owner_id, F.chat.type == ChatType.PRIVATE)
+async def cmd_export(m: Message) -> None:
+    data = [
+        {"id": f.id, "scope": f.scope, "content": f.content, "pinned": f.pinned, "private": f.private}
+        for f in memory.all()
+    ]
+    raw = json.dumps({"facts": data}, ensure_ascii=False, indent=2).encode()
+    await m.answer_document(BufferedInputFile(raw, filename="memory-export.json"),
+                            caption=f"{len(data)} satr. Shu faylni /import bilan qayta yuklash mumkin.")
+
+
+@router.message(F.document, F.caption.startswith("/import"), F.from_user.id == settings.owner_id)
+async def cmd_import(m: Message, bot: Bot) -> None:
+    doc = m.document
+    if doc.file_size and doc.file_size > 2_000_000:
+        await m.answer("Fayl juda katta (2 MB gacha).")
+        return
+    buf = await bot.download(doc)
+    text = buf.read().decode("utf-8", errors="replace")
+    parsed = parse_memory_file(text)
+    added = 0
+    for p in parsed:
+        if await memory.add(p.content, scope="owner", source="import", pinned=p.pinned, private=p.private):
+            added += 1
+    await m.answer(f"Fayldan {len(parsed)} satr o'qildi, {added} tasi yangi qo'shildi. Jami: {memory.count()}.")
+
+
+# ---------------- normal messages ----------------
+def _mentions_me(m: Message, text: str) -> bool:
+    uname = ME["username"].lower()
+    low = text.lower()
+    if uname and f"@{uname}" in low:
+        return True
+    r = m.reply_to_message
+    if r and r.from_user and r.from_user.id == ME["id"]:
+        return True
+    return any(re.search(rf"(?<!\w){re.escape(n)}(?!\w)", low) for n in settings.bot_names)
+
+
+def _may_use_private(m: Message) -> bool:
+    uid = m.from_user.id
+    return uid == settings.owner_id or settings.allow_others_private or uid in settings.allowed_user_ids
+
+
+@router.message(F.text | F.caption)
+async def on_message(m: Message, bot: Bot) -> None:
+    text = (m.text or m.caption or "").strip()
+    if not text or not m.from_user or m.from_user.is_bot:
+        return
+    if text.startswith("/"):
+        return  # unknown command or a command meant for another bot
+    await _handle_text(m, bot, text)
+
+
+@router.message(F.voice | F.audio | F.video_note)
+async def on_voice(m: Message, bot: Bot) -> None:
+    """Voice notes, audio files and round videos: transcribe, then answer like a text message."""
+    if not m.from_user or m.from_user.is_bot:
+        return
+    is_private = m.chat.type == ChatType.PRIVATE
+    is_owner = m.from_user.id == settings.owner_id
+    if is_private:
+        if not _may_use_private(m):
+            return
+    else:
+        if not _group_allowed(m):
+            return
+        r = m.reply_to_message
+        replied_to_me = bool(r and r.from_user and r.from_user.id == ME["id"])
+        mode = settings.group_mode
+        # A voice can't @mention the bot, so in groups only voices that reply to the bot are transcribed
+        # (or every voice when GROUP_MODE=all). This keeps ElevenLabs costs down.
+        if not (mode == "all" or (replied_to_me and (mode == "mention" or is_owner))):
+            return
+
+    if not settings.elevenlabs_api_key:
+        await m.reply("Ovozli xabarlarni tinglash hali sozlanmagan (ELEVENLABS_API_KEY yo'q). Hozircha matn bilan yozing.")
+        return
+
+    media = m.voice or m.audio or m.video_note
+    if media.duration and media.duration > settings.voice_max_seconds:
+        await m.reply(f"Ovozli xabar juda uzun ({media.duration} s). {settings.voice_max_seconds} soniyagacha yuboring.")
+        return
+    if m.voice:
+        filename, mime = "voice.ogg", m.voice.mime_type or "audio/ogg"
+    elif m.audio:
+        filename, mime = m.audio.file_name or "audio.mp3", m.audio.mime_type or "audio/mpeg"
+    else:
+        filename, mime = "video_note.mp4", "video/mp4"
+
+    try:
+        async with ChatActionSender.typing(chat_id=m.chat.id, bot=bot):
+            buf = await bot.download(media)
+            text = await voice.transcribe(buf.read(), filename=filename, mime=mime)
+    except Exception:  # noqa: BLE001
+        log.exception("Voice transcription failed")
+        await m.reply("Ovozli xabarni matnga o'gira olmadim. Birozdan keyin qayta yuboring yoki matn bilan yozing.")
+        return
+    if not text:
+        await m.reply("Ovozli xabarda gap eshitilmadi.")
+        return
+    caption = (m.caption or "").strip()
+    full = f"{caption}\n{text}" if caption else text
+    await _handle_text(m, bot, full, from_voice=True)
+
+
+async def _handle_text(m: Message, bot: Bot, text: str, from_voice: bool = False) -> None:
+    is_private = m.chat.type == ChatType.PRIVATE
+    speaker_id = m.from_user.id
+    speaker = _name(m)
+    is_owner = speaker_id == settings.owner_id
+
+    if is_private:
+        if not _may_use_private(m):
+            return
+        should_reply = True
+    elif from_voice:
+        should_reply = True  # on_voice already decided this voice is meant for the bot
+    else:
+        if not _group_allowed(m):
+            return
+        mode = settings.group_mode
+        should_reply = (mode == "all" or (_mentions_me(m, text) and (mode == "mention" or is_owner)))
+
+    if from_voice:
+        text = f"[ovozli xabar] {text}"
+    # Keep group context even when not replying (the bot sees everything only if privacy mode is off).
+    await save_message(m.chat.id, speaker_id, speaker, "user", text)
+    if not should_reply:
+        return
+
+    history = await recent_messages(m.chat.id)
+    participants = {h.user_id for h in history if h.user_id}
+    visible = memory.visible(chat_id=m.chat.id, is_private=is_private,
+                             speaker_id=speaker_id, participant_ids=participants)
+    query = " ".join(h.text for h in history[-6:])
+    facts = memory.relevant(query, visible)
+    system = brain.build_system(chat_title=m.chat.title, is_private=is_private, speaker=speaker,
+                                speaker_is_owner=is_owner, facts=facts)
+    messages = brain.build_messages(history, is_private)
+
+    try:
+        async with ChatActionSender.typing(chat_id=m.chat.id, bot=bot):
+            answer = await llm.chat(system, messages)
+    except Exception:  # noqa: BLE001 - tell the user instead of going silent
+        log.exception("Claude call failed")
+        await m.reply("Hozir javob bera olmadim (API xatosi). Birozdan keyin qayta yozing.")
+        return
+
+    await _send_long(m, answer, reply=True)
+    await save_message(m.chat.id, ME["id"], "assistant", "assistant", answer)
+    _spawn(prune_history(m.chat.id))
+
+    if len(text) >= 12:
+        related = memory.relevant(text, visible, limit=20)
+        _spawn(brain.learn(
+            exchange=[f"{speaker}: {text}", f"Assistant: {answer[:1500]}"],
+            speaker_id=speaker_id, speaker_name=speaker, chat_id=m.chat.id,
+            is_private=is_private, related=related,
+        ))

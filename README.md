@@ -33,6 +33,10 @@ defaults below. Fill these in yourself on the service's **Variables** page:
 | `ELEVENLABS_API_KEY` | elevenlabs.io → API keys (for voice messages) |
 | `OWNER_ID` | send the bot `/chatid`, copy "your user id" |
 
+Answers only you: `GROUP_MODE=owner` (in groups it replies only when you @mention it or reply to
+it), private chats are yours only (`ALLOW_OTHERS_PRIVATE=false`), and it learns only from you.
+Until `OWNER_ID` is set it answers nobody except `/chatid`; after that `/chatid` is yours too.
+
 Railway redeploys after you save variables. Check **Deployments → Logs** for `Bot @... ready`.
 
 ## Voice messages
@@ -182,7 +186,7 @@ JSON works too: a list of strings, or `{"facts": [{"content": "...", "pinned": t
 | `/export` | download memory as JSON |
 | `/reset` | clear this chat's short-term history (long-term memory stays) |
 | `/status` | model, memory size, mode |
-| `/chatid` | chat id and your user id (anyone) |
+| `/chatid` | chat id and your user id (anyone until `OWNER_ID` is set) |
 
 ## Defaults I picked (all in `.env`)
 
