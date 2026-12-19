@@ -9,7 +9,8 @@ import re
 from aiogram import Bot, F, Router
 from aiogram.enums import ChatType
 from aiogram.filters import Command, CommandObject
-from aiogram.types import BufferedInputFile, Message
+from aiogram.types import (BufferedInputFile, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup,
+                           Message)
 from aiogram.utils.chat_action import ChatActionSender
 
 from . import brain, llm, tts, voice
@@ -257,8 +258,13 @@ async def cmd_voice(m: Message, command: CommandObject) -> None:
                    "O'zgartirish: /voice on | off | auto. Ovozlar: /voices")
 
 
+def _short(name: str, n: int = 24) -> str:
+    return name if len(name) <= n else name[: n - 1] + "…"
+
+
 @router.message(Command("voices"), F.from_user.id == settings.owner_id)
 async def cmd_voices(m: Message) -> None:
+    """Your own ElevenLabs voices first, then the built-in ones, with buttons to pick."""
     if not tts.enabled():
         await m.answer("Ovozli javob uchun ELEVENLABS_API_KEY kerak.")
         return
@@ -269,13 +275,43 @@ async def cmd_voices(m: Message) -> None:
         await m.answer("ElevenLabs'dan ovozlar ro'yxatini ola olmadim.")
         return
     own = [v for v in voices if v["category"] in tts.OWN_CATEGORIES]
-    stock = [v for v in voices if v["category"] not in tts.OWN_CATEGORIES]
-    lines = [("✓ " if v["voice_id"] == tts.CURRENT["voice_id"] else "- ") + v["name"] for v in own]
-    text = "Sizning ovozlaringiz:\n" + ("\n".join(lines) if lines else "(yo'q)")
+    stock = [v for v in voices if v["category"] not in tts.OWN_CATEGORIES][:40]
+
+    def line(v: dict) -> str:
+        mark = "✓ " if v["voice_id"] == tts.CURRENT["voice_id"] else "- "
+        return mark + v["name"] + (f" ({v['info']})" if v["info"] else "")
+
+    parts = [f"Hozirgi ovoz: {tts.CURRENT['name'] or 'tanlanmagan'} (model {settings.elevenlabs_tts_model})"]
+    parts.append("Sizning ovozlaringiz:\n" + ("\n".join(line(v) for v in own) if own else "(yo'q)"))
     if stock:
-        text += "\n\nTayyor ovozlar: " + ", ".join(v["name"] for v in stock[:30])
-    text += "\n\nTanlash: /voice_set <nomi>"
-    await _send_long(m, text, reply=False)
+        parts.append("ElevenLabs tayyor ovozlari:\n" + "\n".join(line(v) for v in stock))
+    parts.append("Pastdagi tugma bilan tanlang (yoki /voice_set <nomi>).")
+
+    buttons = [InlineKeyboardButton(text=("👤 " if v in own else "") + _short(v["name"]),
+                                    callback_data=f"vs:{v['voice_id']}") for v in own + stock]
+    rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)][:50]
+    await _send_long(m, "\n\n".join(parts), reply=False)
+    if rows:
+        await m.answer("Ovozni tanlang:", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+
+
+@router.callback_query(F.data.startswith("vs:"))
+async def on_voice_pick(cb: CallbackQuery) -> None:
+    if not cb.from_user or cb.from_user.id != settings.owner_id:
+        await cb.answer()
+        return
+    try:
+        v = await tts.set_voice(cb.data[3:])
+    except Exception:  # noqa: BLE001
+        log.exception("Setting voice failed")
+        await cb.answer("ElevenLabs bilan bog'lana olmadim.", show_alert=True)
+        return
+    if not v:
+        await cb.answer("Bu ovoz topilmadi.", show_alert=True)
+        return
+    await cb.answer(f"Endi ovoz: {v['name']}")
+    if cb.message:
+        await cb.message.answer(f"Endi ovoz: {v['name']}. Sinash uchun \"ovozli javob ber: salom\" deb yozing.")
 
 
 @router.message(Command("voice_set"), F.from_user.id == settings.owner_id)

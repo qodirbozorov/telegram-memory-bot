@@ -41,8 +41,13 @@ async def list_voices() -> list[dict]:
             if r.status != 200:
                 raise RuntimeError(f"ElevenLabs voices {r.status}: {(await r.text())[:200]}")
             data = await r.json()
-    voices = [{"voice_id": v.get("voice_id", ""), "name": v.get("name", ""), "category": v.get("category", "")}
-              for v in data.get("voices", [])]
+    voices = []
+    for v in data.get("voices", []):
+        labels = v.get("labels") or {}
+        info = ", ".join(x for x in (labels.get("gender"), labels.get("age"), labels.get("accent"),
+                                     labels.get("description") or labels.get("descriptive")) if x)
+        voices.append({"voice_id": v.get("voice_id", ""), "name": v.get("name", ""),
+                       "category": v.get("category", ""), "info": info})
     voices.sort(key=lambda v: v["category"] not in OWN_CATEGORIES)
     return voices
 
