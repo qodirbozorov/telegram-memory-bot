@@ -61,6 +61,10 @@ class Settings:
     max_tokens: int = field(default_factory=lambda: _int("MAX_TOKENS", 4000))
     # Chat replies (thinking counts too, so not too low). Brevity itself comes from the prompt.
     chat_max_tokens: int = field(default_factory=lambda: _int("CHAT_MAX_TOKENS", 1500))
+    # Claude's own sandbox (Anthropic's code execution): charts, pictures, files, exact calculations.
+    sandbox: bool = field(default_factory=lambda: _bool("SANDBOX", True))
+    # Replies with the sandbox: the code it writes counts too, so this is much higher.
+    tools_max_tokens: int = field(default_factory=lambda: _int("TOOLS_MAX_TOKENS", 16000))
     # Server-side fallback if the main model declines a request (Claude API only).
     use_fallbacks: bool = field(default_factory=lambda: _bool("USE_FALLBACKS", True))
 

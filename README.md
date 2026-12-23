@@ -77,21 +77,40 @@ real chats without any backfill command.
 The session gives full access to your account, and the MCP address can now read your synced chats:
 keep `MCP_AUTH_TOKEN` and the Railway project private.
 
-## Pictures
+## Pictures, stickers, videos, files
 
-Send a photo (or a picture as a file), with or without a question, and Claude looks at it: reads text,
-receipts and screenshots, describes, translates. No extra key is needed.
+- **Photos and picture files**: Claude sees the picture (reads text, receipts, screenshots, translates).
+- **Stickers**: still, animated (.tgs) and video (.webm).
+- **Round videos, videos, GIFs**: up to 12 frames spread over the whole length, and the speech is transcribed
+  with ElevenLabs. Talking into a round video works like a voice message.
+- **Other files** (PDF, Excel, Word, ...): Claude opens them with code in its sandbox. In your private chat
+  .md, .txt and .json files are still imported into memory.
+- Location, contact, poll and dice are passed on as text.
+- Reply to any of these (voice included) with a question and it looks at that one. An album is answered once.
+- Follow-up questions work within the latest 10 messages (3 pictures or one video are sent along again).
+- Groups: write the question with @mention as the caption, or reply to the photo/video with an @mention.
+- Only Telegram's file id is stored (table `message_media`), never the file. Telegram lets bots open files up
+  to 20 MB. HEIC and SVG pictures can't be shown.
 
-- Private chat: every picture from you (or allowed users). An album is answered once, as a whole.
-- Groups: write the question with @mention as the photo's caption, or **reply to a photo** with an @mention.
-- Follow-up questions work: the last 3 pictures within the latest 10 messages are sent along again.
-- Only Telegram's file id is stored (table `message_images`), never the picture. Large pictures are
-  scaled to 2000 px. HEIC and SVG files can't be read; send those as a normal photo.
-- Pictures cost API tokens, so a message with pictures costs more than plain text.
+## Formatting and tables
+
+Claude answers in Markdown. `bot/md.py` sends tables, headings, checklists and long answers as Telegram rich
+messages (Bot API 10.1+, native tables), everything else as normal HTML messages. If Telegram refuses one
+form, the next simpler one is used, so an answer always arrives.
+
+## Claude's sandbox (pictures, charts, files)
+
+With `SANDBOX=true` (default) Claude has Anthropic's code execution tool: Python in a container without
+internet. It can draw charts, diagrams and cards, edit a photo you sent, make Excel, Word, PDF or PowerPoint
+files and calculate exactly; what it makes is sent to the chat. Each chat keeps its own container, so "make it
+blue" continues from the earlier work. Files are deleted from Anthropic's file storage after they are sent.
+Anthropic gives 1,550 free container hours a month, then $0.05 an hour; tokens are charged as usual, and a
+picture or file costs clearly more than a chat reply. `SANDBOX=false` turns it off. If a reply with the sandbox
+fails, the bot answers without it. It can't make photo-like AI pictures.
 
 ## Voice messages
 
-Voice notes, audio files and round videos are sent to ElevenLabs Speech-to-Text (`scribe_v2`),
+Voice notes and audio files are sent to ElevenLabs Speech-to-Text (`scribe_v2`),
 the language is detected automatically, and the text is answered like a normal message (it is
 saved in the history as `[ovozli xabar] ...`). Without `ELEVENLABS_API_KEY` the bot replies that
 voice isn't set up.

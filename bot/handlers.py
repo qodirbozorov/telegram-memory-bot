@@ -13,10 +13,10 @@ from aiogram.types import (BufferedInputFile, CallbackQuery, InlineKeyboardButto
                            Message)
 from aiogram.utils.chat_action import ChatActionSender
 
-from . import access, brain, images, llm, tts, userbot, voice
+from . import access, brain, deliver, llm, md, media, tts, userbot, voice
 from .config import settings
 from .importer import parse_memory_file
-from .db import set_setting
+from .db import get_setting, set_setting
 from .memory import (clear_history, memory, owner_style_examples, prune_history, recent_messages,
                      save_message)
 
@@ -43,7 +43,8 @@ Faqat egasi uchun buyruqlar:
 /voice on|off|auto - ovozli javob
 /voices - ElevenLabs ovozlari, /voice_set <nomi> - tanlash
 
-Rasm yuboring yoki rasmga reply qilib savol yozing - o'qib javob beraman.
+Rasm, stiker, aylana video, video, GIF yoki fayl yuboring (yoki ularga reply qiling) - ko'rib javob beraman.
+Jadval, grafik, rasm, Excel, Word yoki PDF so'rasangiz, yasab yuboraman.
 
 Guruhda: meni @mention qiling yoki xabarimga reply qiling."""
 
@@ -66,6 +67,7 @@ def _spawn(coro) -> None:
 
 
 async def _send_long(m: Message, text: str, reply: bool) -> None:
+    """Plain text (lists for the owner); Claude's answers go through deliver.py."""
     chunks = [text[i:i + 4000] for i in range(0, len(text), 4000)] or ["…"]
     for i, chunk in enumerate(chunks):
         if reply and i == 0 and m.chat.type != ChatType.PRIVATE:
@@ -209,6 +211,14 @@ def _looks_like_memory_file(m: Message) -> bool:
     return name.endswith(IMPORT_EXT) or (doc.mime_type or "").startswith(("text/", "application/json"))
 
 
+def _for_memory(m: Message) -> bool:
+    """A memory file (private chat, or right after /import). Every other file is answered like a normal message."""
+    waiting = m.chat.id in _waiting_import
+    if not (waiting or m.chat.type == ChatType.PRIVATE):
+        return False
+    return _looks_like_memory_file(m) or (waiting and media.ref_of(m).kind == "file")
+
+
 @router.message(Command("import", "input"), F.from_user.id == settings.owner_id)
 async def cmd_import(m: Message, bot: Bot) -> None:
     # /import as the caption of a file, or /import (or /input) alone and the file right after.
@@ -219,16 +229,12 @@ async def cmd_import(m: Message, bot: Bot) -> None:
     await m.answer("Xotira faylini (.md, .txt yoki .json) shu chatga yuboring, men uni yuklayman.")
 
 
-@router.message(F.document, F.from_user.id == settings.owner_id, lambda m: not images.is_image(m))
+@router.message(F.document, F.from_user.id == settings.owner_id, _for_memory)
 async def on_owner_document(m: Message, bot: Bot) -> None:
     # Any memory file you send in private chat is imported, with or without a caption.
     # In a group only right after /import.
-    waiting = m.chat.id in _waiting_import
-    if not (waiting or m.chat.type == ChatType.PRIVATE):
-        return
     if not _looks_like_memory_file(m):
-        if waiting:
-            await m.answer("Bu .md, .txt yoki .json fayl emas. Xotira faylini yuboring.")
+        await m.answer("Bu .md, .txt yoki .json fayl emas. Xotira faylini yuboring.")
         return
     _waiting_import.discard(m.chat.id)
     await _import_document(m, bot)
@@ -353,9 +359,10 @@ async def on_login_step(m: Message) -> None:
 
 
 # ---------------- voice replies ----------------
-async def _deliver(m: Message, bot: Bot, answer: str, voice_reply: bool) -> None:
-    """Send the answer as a voice note when wanted (and as text too if long or if the voice fails)."""
-    if voice_reply:
+async def _deliver(m: Message, bot: Bot, answer: str, files: list[tuple[str, bytes]], voice_reply: bool) -> list[str]:
+    """Send the answer (as a voice note when wanted, and as text too if it is long or has a table) and the
+    files. Returns the names of the files that were sent."""
+    if voice_reply and answer:
         try:
             async with ChatActionSender.record_voice(chat_id=m.chat.id, bot=bot):
                 ogg = await tts.synthesize(answer)
@@ -365,12 +372,12 @@ async def _deliver(m: Message, bot: Bot, answer: str, voice_reply: bool) -> None
             else:
                 await m.reply_voice(file)
             log.info("Voice reply sent (%d chars, voice %s, %d KB).", len(answer), tts.CURRENT["name"], len(ogg) // 1024)
-            if len(answer) > settings.voice_text_too_over:
-                await _send_long(m, answer, reply=False)
-            return
+            if len(answer) > settings.voice_text_too_over or md.needs_rich(answer):
+                await deliver.text(m, answer, reply=False)
+            return await deliver.everything(m, answer, files, send_text=False)
         except Exception:  # noqa: BLE001
             log.exception("Voice reply failed, sending text")
-    await _send_long(m, answer, reply=True)
+    return await deliver.everything(m, answer, files)
 
 
 @router.message(Command("voice"), F.from_user.id == settings.owner_id)
@@ -499,9 +506,9 @@ async def _collect_album(m: Message) -> list[Message] | None:
     return sorted(_albums.pop(key), key=lambda x: x.message_id)
 
 
-@router.message(images.is_image)
-async def on_image(m: Message, bot: Bot) -> None:
-    """Photos and pictures sent as files, with or without a caption, alone or as an album."""
+@router.message(media.is_media)
+async def on_media(m: Message, bot: Bot) -> None:
+    """Photos, stickers, round videos, videos, GIFs and files, with or without a caption, alone or as an album."""
     if not m.from_user or m.from_user.is_bot:
         return
     group = [m]
@@ -511,7 +518,15 @@ async def on_image(m: Message, bot: Bot) -> None:
             return
     main = next((x for x in group if x.caption), group[0])
     await access.observe(main.from_user, main.chat)
-    await _handle_text(main, bot, (main.caption or "").strip(), pictures=[images.ref_of(x) for x in group])
+    await _handle_text(main, bot, (main.caption or "").strip(), refs=[media.ref_of(x) for x in group])
+
+
+@router.message(F.location | F.venue | F.contact | F.poll | F.dice)
+async def on_other(m: Message, bot: Bot) -> None:
+    if not m.from_user or m.from_user.is_bot:
+        return
+    await access.observe(m.from_user, m.chat)
+    await _handle_text(m, bot, media.describe_other(m))
 
 
 @router.message(F.text | F.caption)
@@ -525,9 +540,9 @@ async def on_message(m: Message, bot: Bot) -> None:
     await _handle_text(m, bot, text)
 
 
-@router.message(F.voice | F.audio | F.video_note)
+@router.message(F.voice | F.audio)
 async def on_voice(m: Message, bot: Bot) -> None:
-    """Voice notes, audio files and round videos: transcribe, then answer like a text message."""
+    """Voice notes and audio files: transcribe, then answer like a text message."""
     if not m.from_user or m.from_user.is_bot:
         return
     await access.observe(m.from_user, m.chat)
@@ -551,20 +566,18 @@ async def on_voice(m: Message, bot: Bot) -> None:
         await m.reply("Ovozli xabarlarni tinglash hali sozlanmagan (ELEVENLABS_API_KEY yo'q). Hozircha matn bilan yozing.")
         return
 
-    media = m.voice or m.audio or m.video_note
-    if media.duration and media.duration > settings.voice_max_seconds:
-        await m.reply(f"Ovozli xabar juda uzun ({media.duration} s). {settings.voice_max_seconds} soniyagacha yuboring.")
+    sound = m.voice or m.audio
+    if sound.duration and sound.duration > settings.voice_max_seconds:
+        await m.reply(f"Ovozli xabar juda uzun ({sound.duration} s). {settings.voice_max_seconds} soniyagacha yuboring.")
         return
     if m.voice:
         filename, mime = "voice.ogg", m.voice.mime_type or "audio/ogg"
-    elif m.audio:
-        filename, mime = m.audio.file_name or "audio.mp3", m.audio.mime_type or "audio/mpeg"
     else:
-        filename, mime = "video_note.mp4", "video/mp4"
+        filename, mime = m.audio.file_name or "audio.mp3", m.audio.mime_type or "audio/mpeg"
 
     try:
         async with ChatActionSender.typing(chat_id=m.chat.id, bot=bot):
-            buf = await bot.download(media)
+            buf = await bot.download(sound)
             text = await voice.transcribe(buf.read(), filename=filename, mime=mime)
     except Exception:  # noqa: BLE001
         log.exception("Voice transcription failed")
@@ -578,8 +591,11 @@ async def on_voice(m: Message, bot: Bot) -> None:
     await _handle_text(m, bot, full, from_voice=True)
 
 
+MARK = re.compile(r"^\s*\[(?:\d+ ta )?(?:rasm|stiker|aylana video|video|gif|fayl|ovozli xabar|yuborildi)\b[^\]\n]*\]\s*", re.I)
+
+
 async def _handle_text(m: Message, bot: Bot, text: str, from_voice: bool = False,
-                       pictures: list[images.ImageRef] | None = None) -> None:
+                       refs: list[media.Ref] | None = None) -> None:
     is_private = m.chat.type == ChatType.PRIVATE
     speaker_id = m.from_user.id
     speaker = _name(m)
@@ -598,21 +614,37 @@ async def _handle_text(m: Message, bot: Bot, text: str, from_voice: bool = False
         should_reply = (mode == "all" or (_mentions_me(m, text)
                                           and (mode == "mention" or is_owner or _allowed_here(m))))
 
-    asked = text  # what the person wrote or said, without the [..] marks below
-    pictures = list(pictures or [])
-    if from_voice:
-        text = f"[ovozli xabar] {text}"
-    if pictures:
-        text = f"[{'rasm' if len(pictures) == 1 else f'{len(pictures)} ta rasm'}] {text}".strip()
-    replied = images.ref_of(m.reply_to_message)
-    if replied:  # a question written as a reply to a picture
-        pictures.append(replied)
-        text = f"[rasmga javob] {text}".strip()
-    # Keep group context even when not replying (the bot sees everything only if privacy mode is off).
-    message_id = await save_message(m.chat.id, speaker_id, speaker, "user", text)
-    await images.save_refs(message_id, m.chat.id, pictures)
     if not should_reply:
+        # Keep group context even when not replying (the bot sees everything only if privacy mode is off).
+        # Nothing is downloaded or transcribed for these.
+        message_id = await save_message(m.chat.id, speaker_id, speaker, "user",
+                                        f"{media.label(refs or [])} {text}".strip())
+        await media.save_refs(message_id, m.chat.id, refs or [])
         return
+    async with ChatActionSender.typing(chat_id=m.chat.id, bot=bot):
+        await _answer(m, bot, text, from_voice, list(refs or []), speaker, is_private, is_owner)
+
+
+async def _answer(m: Message, bot: Bot, asked: str, from_voice: bool, refs: list[media.Ref],
+                  speaker: str, is_private: bool, is_owner: bool) -> None:
+    """asked: what the person wrote or said. refs: what they sent with it."""
+    speaker_id = m.from_user.id
+    said = [t for t in await asyncio.gather(*(media.speech(bot, r) for r in refs)) if t]
+    marks = "[ovozli xabar]" if from_voice else media.label(refs)
+    if said and all(r.kind == "round" for r in refs) and not asked:
+        asked, from_voice, said = "\n".join(said), True, []  # talking into a round video = a voice message
+    text = f"{marks} {asked}".strip()
+    if said:
+        text += "\n(videoda aytilgan gap: " + " / ".join(said) + ")"
+    replied = media.ref_of(m.reply_to_message)
+    if replied:  # a question written as a reply to a picture, video, voice or file
+        refs.append(replied)
+        heard = await media.speech(bot, replied)
+        text = (f"[javob berilgan xabar: {media.label([replied])[1:-1]}"
+                + (f", unda aytilgan gap: {heard}" if heard else "") + f"] {text}")
+
+    message_id = await save_message(m.chat.id, speaker_id, speaker, "user", text)
+    await media.save_refs(message_id, m.chat.id, refs)
 
     history = await recent_messages(m.chat.id)
     participants = {h.user_id for h in history if h.user_id}
@@ -621,41 +653,74 @@ async def _handle_text(m: Message, bot: Bot, text: str, from_voice: bool = False
     query = " ".join(h.text for h in history[-6:])
     facts = memory.relevant(query, visible)
     tg_snips = []
-    if is_private and is_owner:
+    if is_private and is_owner and asked:
         try:
-            tg_snips = await userbot.snippets_for(asked) if asked else []
+            tg_snips = await userbot.snippets_for(asked)
         except Exception:  # noqa: BLE001
             log.exception("Telegram snippet search failed")
-    async with ChatActionSender.typing(chat_id=m.chat.id, bot=bot):
-        blocks = await images.blocks_for(bot, [h.id for h in history], message_id)
-    if pictures and not blocks.get(message_id):
-        await m.reply("Rasmni ocholmadim. JPG yoki PNG qilib (20 MB gacha) qayta yuboring.")
+
+    seen = await media.for_reply(bot, [h.id for h in history], message_id)
+    visual = [r for r in refs if r.kind in media.VISUAL]
+    if visual and len(visual) == len(refs) and not seen.blocks.get(message_id) and not said and not from_voice:
+        big = any(r.size > media.MAX_FILE_BYTES for r in visual)
+        await m.reply("Bu fayl 20 MB dan katta, Telegram botlarga bunday faylni ochishga ruxsat bermaydi. "
+                      "Qisqartirib yoki siqib yuboring." if big else "Buni ocholmadim. Boshqa formatda qayta yuborib ko'ring.")
         return
-    voice_reply = await tts.want_voice(text, from_voice)
-    system = brain.build_system(chat_title=m.chat.title, is_private=is_private, speaker=speaker,
-                                speaker_is_owner=is_owner, facts=facts, voice_reply=voice_reply,
-                                voice_available=tts.enabled() and bool(tts.CURRENT["voice_id"]),
-                                style_examples=await owner_style_examples(), telegram_snippets=tg_snips,
-                                has_images=bool(blocks))
-    messages = brain.build_messages(history, is_private, blocks)
+
+    voice_reply = await tts.want_voice(asked, from_voice, with_media=bool(refs))
+    prompt = dict(chat_title=m.chat.title, is_private=is_private, speaker=speaker,
+                  speaker_is_owner=is_owner, facts=facts, voice_reply=voice_reply,
+                  voice_available=tts.enabled() and bool(tts.CURRENT["voice_id"]),
+                  style_examples=await owner_style_examples(), telegram_snippets=tg_snips,
+                  has_media=bool(seen.blocks))
+    messages = brain.build_messages(history, is_private, seen.blocks)
 
     try:
-        async with ChatActionSender.typing(chat_id=m.chat.id, bot=bot):
-            # Reading out a page of text needs more room than a normal short reply.
-            answer = await llm.chat(system, messages, max_tokens=settings.max_tokens if blocks else None)
+        reply = await _ask(m.chat.id, bot, prompt, messages, seen)
     except Exception:  # noqa: BLE001 - tell the user instead of going silent
         log.exception("Claude call failed")
         await m.reply("Hozir javob bera olmadim (API xatosi). Birozdan keyin qayta yozing.")
         return
 
-    await _deliver(m, bot, answer, voice_reply)
-    await save_message(m.chat.id, ME["id"], "assistant", "assistant", answer)
+    answer = reply.text
+    while MARK.match(answer):
+        answer = MARK.sub("", answer, count=1)
+    if not answer and not reply.files:
+        answer = "…"
+    sent = await _deliver(m, bot, answer, reply.files, voice_reply)
+    stored = (f"[yuborildi: {', '.join(sent)}] " if sent else "") + answer
+    await save_message(m.chat.id, ME["id"], "assistant", "assistant", stored.strip())
     _spawn(prune_history(m.chat.id))
 
-    if (asked if pictures else len(text) >= 12):
+    if (asked if refs else len(text) >= 12):
         related = memory.relevant(text, visible, limit=20)
         _spawn(brain.learn(
             exchange=[f"{speaker}: {text}", f"Assistant: {answer[:1500]}"],
             speaker_id=speaker_id, speaker_name=speaker, chat_id=m.chat.id,
             is_private=is_private, related=related,
         ))
+
+
+async def _ask(chat_id: int, bot: Bot, prompt: dict, messages: list[dict], seen: media.Seen) -> llm.Reply:
+    """Claude's reply, with its sandbox if possible. Each chat keeps its own sandbox, so
+    "make the chart blue" can continue from the earlier files."""
+    if settings.sandbox:
+        async def loader(name: str) -> tuple[bytes, str]:
+            ref = seen.files[name]
+            return await media.download(bot, ref), ref.mime
+
+        key = f"sandbox:{chat_id}"
+        old = await get_setting(key)
+        names = list(seen.files)
+        try:
+            reply = await llm.work(brain.build_system(**prompt, sandbox=True, files=names), messages,
+                                   container=old, names=names, loader=loader)
+        except Exception:  # noqa: BLE001 - a problem with the sandbox must not silence the bot
+            log.exception("Reply with the sandbox failed, answering without it")
+        else:
+            if reply.container != old:
+                await set_setting(key, reply.container)
+            return reply
+    return llm.Reply(await llm.chat(brain.build_system(**prompt), messages,
+                                    # Reading out a page of text needs more room than a short reply.
+                                    max_tokens=settings.max_tokens))

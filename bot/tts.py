@@ -25,6 +25,10 @@ ASK_VOICE = re.compile(
 )
 
 
+# Next to a picture or a file, "o'qib ber" means "read what it says", so only a clear request for sound counts.
+ASK_VOICE_WITH_MEDIA = re.compile(r"\btts\b|ovozli|ovoz bilan|ovozda|ovozingda|голосом|out loud|aloud", re.IGNORECASE)
+
+
 def enabled() -> bool:
     return bool(settings.elevenlabs_api_key)
 
@@ -95,11 +99,12 @@ async def mode() -> str:
     return m if m in {"auto", "on", "off"} else "auto"
 
 
-async def want_voice(text: str, from_voice: bool) -> bool:
+async def want_voice(text: str, from_voice: bool, with_media: bool = False) -> bool:
     if not enabled() or not CURRENT["voice_id"]:
         return False
     m = await mode()
-    want = m != "off" and (m == "on" or from_voice or bool(ASK_VOICE.search(text.replace("’", "'"))))
+    ask = ASK_VOICE_WITH_MEDIA if with_media else ASK_VOICE
+    want = m != "off" and (m == "on" or from_voice or bool(ask.search(text.replace("’", "'"))))
     log.info("Voice reply: %s (mode %s, from voice %s)", "yes" if want else "no", m, from_voice)
     return want
 

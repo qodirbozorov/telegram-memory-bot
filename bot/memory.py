@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from sqlalchemy import delete, select
 
 from .config import settings
-from .db import ChatMessage, Fact, MessageImage, Session, utcnow
+from .db import ChatMessage, Fact, MessageMedia, Session, utcnow
 
 APOSTROPHES = str.maketrans({"’": "'", "‘": "'", "`": "'", "ʻ": "'", "ʼ": "'", "´": "'"})
 WORD = re.compile(r"[\w']+", re.UNICODE)
@@ -207,15 +207,15 @@ async def prune_history(chat_id: int, keep: int = 300) -> None:
         )).scalars().first()
         if ids:
             await s.execute(delete(ChatMessage).where(ChatMessage.chat_id == chat_id, ChatMessage.id <= ids))
-            await s.execute(delete(MessageImage).where(MessageImage.chat_id == chat_id,
-                                                       MessageImage.message_id <= ids))
+            await s.execute(delete(MessageMedia).where(MessageMedia.chat_id == chat_id,
+                                                       MessageMedia.message_id <= ids))
             await s.commit()
 
 
 async def clear_history(chat_id: int) -> None:
     async with Session() as s:
         await s.execute(delete(ChatMessage).where(ChatMessage.chat_id == chat_id))
-        await s.execute(delete(MessageImage).where(MessageImage.chat_id == chat_id))
+        await s.execute(delete(MessageMedia).where(MessageMedia.chat_id == chat_id))
         await s.commit()
 
 

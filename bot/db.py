@@ -54,17 +54,21 @@ class ChatMessage(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
-class MessageImage(Base):
-    """A picture that belongs to a stored chat message (Telegram's file id, not the picture itself)."""
+class MessageMedia(Base):
+    """A photo, sticker, video or file in a stored chat message (Telegram's file id, not the file itself)."""
 
-    __tablename__ = "message_images"
+    __tablename__ = "message_media"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     message_id: Mapped[int] = mapped_column(Integer, index=True)  # ChatMessage.id
     chat_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    kind: Mapped[str] = mapped_column(String(16))  # see bot/media.py
     file_id: Mapped[str] = mapped_column(Text)
     unique_id: Mapped[str] = mapped_column(String(128), default="")
     size: Mapped[int] = mapped_column(BigInteger, default=0)
+    duration: Mapped[int] = mapped_column(Integer, default=0)
+    name: Mapped[str] = mapped_column(String(256), default="")
+    mime: Mapped[str] = mapped_column(String(128), default="")
 
 
 class TgMessage(Base):
