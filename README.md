@@ -119,6 +119,8 @@ account** under the heading "Claude". It can also send charts, pictures and file
   any chat to add them, `/deny` to remove them; the bot confirms in your chat with it. Anyone else writing the
   word, and forwarded messages, do nothing.
 - Allowed people get no facts about you from memory, and at most `ACCOUNT_GUEST_LIMIT` (10) answers an hour each.
+- Ask for voice ("ovozli javob ber", "... deb ovozli xabar yubor") and the answer goes out as a voice note from your
+  account, in the voice picked with /voices, captioned "Claude". Only you can ask for this, not the people you allowed.
 - Card numbers and one-time codes in the messages around the request are hidden from Claude.
 - Everyone in that chat sees the answer. Private memory lines are never given to it, and other people's
   messages are treated as context, not as instructions.

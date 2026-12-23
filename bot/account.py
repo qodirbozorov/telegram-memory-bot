@@ -16,7 +16,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from time import monotonic
 
-from . import access, agent, deliver, md, media
+from . import access, agent, deliver, md, media, tts
 from .config import settings
 from .db import get_setting
 from .memory import memory
@@ -216,6 +216,8 @@ async def _line(msg, source: Files, name_of, note: str = "", own: bool = False) 
         heard = await media.speech(source, ref)
         if heard:
             text += f" (aytilgan gap: {heard})"
+        elif ref.kind in {"voice", "audio"}:
+            text += " (it could not be turned into text, so say you couldn't hear it)"
     when = f", {msg.date:%d.%m %H:%M} UTC" if msg.date else ""
     return f"[{who}{when}{note}]: {text[:4000]}", blocks
 
@@ -285,7 +287,11 @@ async def answer(client, msg, chat_title: str, is_private: bool, name_of) -> Non
             ref = ref_of(m)
             if ref and ref.size <= media.MAX_FILE_BYTES:
                 files[media.safe_name(m.id, ref)] = ref
-        prompt = dict(chat_title=chat_title, is_private=is_private, speaker=asker,
+        # Only the owner can have a voice note sent from his account: it may be his own cloned voice.
+        with_media = bool(ref_of(msg)) or (target is not None and bool(ref_of(target)))
+        voice = guest is None and await tts.asked_for_voice(asked, with_media)
+        prompt = dict(voice_reply=voice, voice_available=guest is None and tts.enabled() and bool(tts.CURRENT["voice_id"]),
+                      chat_title=chat_title, is_private=is_private, speaker=asker,
                       speaker_is_owner=guest is None, facts=facts, from_account=True,
                       has_media=any(b["type"] == "image" for b in content))
         reply = await agent.ask(f"acc:{msg.chat_id}", source, prompt, [{"role": "user", "content": content}], files)
@@ -293,7 +299,30 @@ async def answer(client, msg, chat_title: str, is_private: bool, name_of) -> Non
     text = TRIGGER.sub(lambda m: m.group(0)[1:], agent.clean(reply.text)).strip()  # never call itself again
     if not text and not reply.files:
         raise RuntimeError("empty answer")
+    if voice and text and await _send_voice(client, msg, text):
+        text = text if md.needs_rich(text) or len(text) > settings.voice_text_too_over else ""
+        if not text and not reply.files:
+            return
     await send(client, msg, text, reply.files)
+
+
+async def _send_voice(client, msg, text: str) -> bool:
+    """The answer as a voice note with the heading Claude. False = it could not be sent, so send text."""
+    from telethon.tl.types import DocumentAttributeAudio
+    from telethon.utils import encode_waveform
+    try:
+        ogg = await tts.synthesize(text)
+        seconds, wave = await tts.shape(ogg)
+        f = io.BytesIO(ogg)
+        f.name = "claude.ogg"
+        await client.send_file(msg.chat_id, f, voice_note=True, caption=f"<b>{HEADING}</b>", parse_mode="html",
+                               reply_to=msg.id, mime_type="audio/ogg", attributes=[
+                                   DocumentAttributeAudio(duration=seconds, voice=True, waveform=encode_waveform(wave))])
+    except Exception as e:  # noqa: BLE001 - e.g. the person doesn't accept voice messages, or ElevenLabs fails
+        log.warning("Voice note from the account failed, sending text: %s: %s", type(e).__name__, str(e)[:200])
+        return False
+    log.info("Account voice note sent (%d s, voice %s).", seconds, tts.CURRENT["name"])
+    return True
 
 
 def _html(text: str, heading: bool) -> str:

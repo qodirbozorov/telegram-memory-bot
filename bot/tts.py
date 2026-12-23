@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from array import array
 
 import aiohttp
 
@@ -27,6 +28,10 @@ ASK_VOICE = re.compile(
 
 # Next to a picture or a file, "o'qib ber" means "read what it says", so only a clear request for sound counts.
 ASK_VOICE_WITH_MEDIA = re.compile(r"\btts\b|ovozli|ovoz bilan|ovozda|ovozingda|голосом|out loud|aloud", re.IGNORECASE)
+
+
+# "ovoz yubor", "ovoz qilib", "nimaga ovoz yo'q"... in a request to the owner's account.
+VOICE_NOTE = re.compile(r"\bovoz(?:ini|ini\w+|ingiz\w*|ing\w*)?\s+(?:yubor|jo'nat|qil|tashla|yoz)|голосов\w*|voice (?:note|message)", re.IGNORECASE)
 
 
 def enabled() -> bool:
@@ -107,6 +112,29 @@ async def want_voice(text: str, from_voice: bool, with_media: bool = False) -> b
     want = m != "off" and (m == "on" or from_voice or bool(ask.search(text.replace("’", "'"))))
     log.info("Voice reply: %s (mode %s, from voice %s)", "yes" if want else "no", m, from_voice)
     return want
+
+
+async def asked_for_voice(text: str, with_media: bool) -> bool:
+    """For answers from the owner's account: a voice note only when the request asks for one (not in /voice on)."""
+    if not enabled() or not CURRENT["voice_id"] or await mode() == "off":
+        return False
+    ask = ASK_VOICE_WITH_MEDIA if with_media else ASK_VOICE
+    return bool(ask.search(text.replace("’", "'")) or VOICE_NOTE.search(text.replace("’", "'")))
+
+
+async def shape(ogg: bytes) -> tuple[int, bytes]:
+    """(seconds, 100 loudness values 0-31) of a voice note, which Telegram shows as its length and wave."""
+    proc = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-ac", "1", "-ar", "8000", "-f", "s16le", "pipe:1",
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    pcm, _ = await proc.communicate(ogg)
+    samples = array("h", pcm[: len(pcm) // 2 * 2])
+    if not samples:
+        return 1, bytes(100)
+    step = max(1, len(samples) // 100)
+    loud = [max(map(abs, samples[i * step:(i + 1) * step] or [0])) for i in range(100)]
+    top = max(loud) or 1
+    return max(1, round(len(samples) / 8000)), bytes(round(31 * x / top) for x in loud)
 
 
 def _clean_for_speech(text: str) -> str:

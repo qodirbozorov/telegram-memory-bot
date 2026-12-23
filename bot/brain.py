@@ -106,8 +106,11 @@ def build_system(*, chat_title: str | None, is_private: bool, speaker: str, spea
         )
     elif voice_available:
         lines.append(
-            "You can also answer with a voice note (ElevenLabs TTS): it happens when the person sends a voice "
-            "message or asks for a voice/audio reply. Never claim you can't send audio."
+            "You can also answer with a voice note (ElevenLabs TTS): "
+            + ("it happens when the request says so, for example 'ovozli javob ber'. This time it didn't clearly ask "
+               "for one, so you are writing text; if they wanted voice, tell them to write that. "
+               if from_account else "it happens when the person sends a voice message or asks for a voice/audio reply. ")
+            + "Never claim you can't send audio."
         )
     if style_examples:
         lines.append(

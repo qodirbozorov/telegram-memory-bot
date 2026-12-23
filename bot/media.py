@@ -289,9 +289,12 @@ async def speech(bot: Bot, ref: Ref) -> str:
             code, _, _ = await _run("ffmpeg", "-v", "error", "-i", str(src), "-vn", "-t", str(settings.voice_max_seconds),
                                     "-ac", "1", "-ar", "16000", "-c:a", "libopus", "-b:a", "32k", str(dst))
             if code != 0 or not dst.exists() or dst.stat().st_size < 500:
-                return ""  # no sound track
+                log.info("Nothing to hear in a %s (no sound track).", ref.kind)
+                return ""
             audio = dst.read_bytes()
-        return await voice.transcribe(audio)
+        text = await voice.transcribe(audio)
+        log.info("Heard %d characters in a %s of %d s.", len(text), ref.kind, ref.duration)
+        return text
     except Exception as e:  # noqa: BLE001
         log.warning("Could not transcribe a %s: %s: %s", ref.kind, type(e).__name__, str(e)[:200])
         return ""
