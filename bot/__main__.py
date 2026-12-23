@@ -43,7 +43,7 @@ async def _prepare(bot: Bot) -> None:
     ME["id"], ME["username"] = me.id, me.username or ""
     await bot.set_my_commands(COMMANDS)
     try:
-        await userbot.start(bot_id=me.id, bot=bot)
+        await userbot.start(bot_id=me.id, bot=bot, bot_name=me.username or "")
     except Exception:  # noqa: BLE001 - the bot must run even if the userbot can't
         log.exception("Userbot did not start")
     log.info("Bot @%s ready. Memory: %d facts. Model: %s", ME["username"], memory.count(), settings.model)

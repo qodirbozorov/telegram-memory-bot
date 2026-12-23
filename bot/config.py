@@ -132,6 +132,9 @@ class Settings:
     # How many messages before (and after) that one Claude reads.
     account_context: int = field(default_factory=lambda: _int("ACCOUNT_CONTEXT", 3))
 
+    # Answers an hour from the owner's account for each other person he allowed.
+    account_guest_limit: int = field(default_factory=lambda: _int("ACCOUNT_GUEST_LIMIT", 10))
+
     # Remote MCP connector (/mcp). 24+ random characters; empty = off.
     mcp_auth_token: str = field(default_factory=lambda: os.getenv("MCP_AUTH_TOKEN", "").strip())
 

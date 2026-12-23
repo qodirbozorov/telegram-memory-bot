@@ -38,7 +38,7 @@ Faqat egasi uchun buyruqlar:
 /reset - shu chat tarixini tozalash (xotira qoladi)
 /chatid - chat va foydalanuvchi id'si
 /status - model, xotira hajmi
-/allow @nom yoki id - boshqaga ham javob berish, /deny, /allowed - ro'yxat
+/allow @nom yoki id - boshqaga ham javob berish, /deny, /allowed - ro'yxat (istalgan chatda odamning xabariga reply qilib /allow yozsangiz ham bo'ladi)
 /connect - Telegram akkauntingizni ulash, /sync - holat, /disconnect
 /abduclaude on|off - istalgan chatda @abduclaude yoki #abduclaude yozsangiz, akkauntingizdan javob berish
 /voice on|off|auto - ovozli javob
@@ -258,6 +258,7 @@ async def cmd_allow(m: Message, command: CommandObject) -> None:
         return
     await m.answer(f"Endi javob beraman: {access.describe(e)}.\n"
                    "Shaxsiy chatda hamma xabariga, guruhda @mention yoki reply qilsa. "
+                   "Odam bo'lsa, umumiy chatlaringizda #abduclaude yozganda akkauntingizdan ham javob beraman. "
                    "Sizning shaxsiy xotirangizni ko'rmaydi, buyruqlaringizni ishlata olmaydi.")
 
 
@@ -335,7 +336,8 @@ async def cmd_account(m: Message, command: CommandObject) -> None:
              f"Akkaunt: {userbot.STATE['status']}"]
     if on:
         words = " yoki ".join(f"@{w}, #{w}" for w in settings.account_triggers)
-        lines.append(f"Istalgan chatda {words} deb yozing. Faqat o'zingiz yozgan xabarlarga ishlaydi.")
+        lines.append(f"Istalgan chatda {words} deb yozing. O'zingizga va /allow qilgan odamlaringizga ishlaydi "
+                     f"(ularga soatiga {settings.account_guest_limit} tagacha javob).")
     lines.append("O'zgartirish: /abduclaude on | off")
     await m.answer("\n".join(lines))
 

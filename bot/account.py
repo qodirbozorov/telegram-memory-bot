@@ -2,7 +2,8 @@
 
 When the owner writes a message with @abduclaude or #abduclaude in any chat, Claude reads the few messages
 around it and answers there from his account, as a reply to that message, under the heading "Claude".
-Only the owner's own new messages count: nobody else can make his account write anything.
+People he allowed (/allow, also as a reply to their message in any chat) can call it the same way; they get
+no facts about him and a limited number of answers an hour. Nobody else can make his account write anything.
 """
 from __future__ import annotations
 
@@ -10,11 +11,12 @@ import asyncio
 import io
 import logging
 import re
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from time import monotonic
 
-from . import agent, deliver, md, media
+from . import access, agent, deliver, md, media
 from .config import settings
 from .db import get_setting
 from .memory import memory
@@ -27,6 +29,8 @@ MAX_AGE = timedelta(minutes=5)  # an older message (after a restart) is not answ
 CAPTION_LIMIT = 900
 _done: OrderedDict[tuple[int, int], None] = OrderedDict()
 _busy = asyncio.Semaphore(3)
+_guest_calls: dict[int, deque[float]] = {}
+COMMAND = re.compile(r"^/(allow|deny)(?:@(\w+))?$", re.IGNORECASE)
 
 _words = "|".join(re.escape(w) for w in settings.account_triggers)
 TRIGGER = re.compile(rf"(?<![\w@#/.])[@#](?:{_words})(?!\w)", re.IGNORECASE) if _words else None
@@ -42,13 +46,56 @@ def is_answer(msg) -> bool:
     return bool(msg.out) and (text == HEADING or text.startswith(HEADING + "\n"))
 
 
-def wanted(msg) -> bool:
-    """Is this a fresh message the owner wrote himself that calls Claude?"""
-    if not (TRIGGER and msg.out) or msg.fwd_from or msg.via_bot_id or is_answer(msg):
+def calls(msg) -> bool:
+    """Is this a fresh, not forwarded message that calls Claude? (Who wrote it is checked separately.)"""
+    if not TRIGGER or msg.fwd_from or msg.via_bot_id or is_answer(msg):
         return False
     if msg.date and datetime.now(timezone.utc) - msg.date > MAX_AGE:
         return False
     return bool(TRIGGER.search(text_of(msg)))
+
+
+def may_call(msg, sender) -> bool:
+    """The owner himself, or a person (never a bot or a channel) he allowed."""
+    from telethon.tl.types import User
+    if msg.out:
+        return True
+    return isinstance(sender, User) and not sender.bot and access.user_allowed(sender)
+
+
+async def command(msg, bot_name: str, name_of, tell_owner) -> bool:
+    """The owner replied /allow or /deny to someone's message in one of his chats."""
+    m = COMMAND.match(text_of(msg).strip()) if msg.out and not msg.fwd_from else None
+    if not m or (m.group(2) and m.group(2).lower() != bot_name.lower()) or not msg.reply_to:
+        return False
+    from telethon.tl.types import User
+    target = await msg.get_reply_message()
+    who = await target.get_sender() if target is not None else None
+    if not isinstance(who, User) or who.bot or who.is_self:
+        await tell_owner("Bu xabar egasini qo'sha olmadim: u odam emas (bot, kanal yoki anonim admin) yoki o'zingiz.")
+        return True
+    name = name_of(who) or str(who.id)
+    if m.group(1).lower() == "allow":
+        _, new = await access.allow_person(who.id, who.username, name)
+        words = " yoki ".join(f"#{w}" for w in settings.account_triggers)
+        await tell_owner((f"{name} qo'shildi." if new else f"{name} allaqachon ro'yxatda.")
+                         + f" Umumiy chatlaringizda {words} yozsa, akkauntingizdan javob beraman, menga yozsa, o'zim "
+                         "javob beraman. Olib tashlash: xabariga reply qilib /deny yozing.")
+    else:
+        gone = await access.deny(str(who.id)) or (await access.deny(who.username) if who.username else None)
+        await tell_owner(f"{name} ro'yxatdan olib tashlandi." if gone else f"{name} ro'yxatda yo'q edi.")
+    return True
+
+
+def _within_limit(user_id: int) -> bool:
+    """At most ACCOUNT_GUEST_LIMIT answers an hour for each allowed person."""
+    times = _guest_calls.setdefault(user_id, deque())
+    while times and monotonic() - times[0] > 3600:
+        times.popleft()
+    if len(times) >= settings.account_guest_limit:
+        return False
+    times.append(monotonic())
+    return True
 
 
 # ---------------- reading the chat ----------------
@@ -152,7 +199,7 @@ async def _around(client, msg) -> tuple[list, list, object | None]:
     return before, after, target
 
 
-async def _line(msg, source: Files, name_of, note: str = "") -> tuple[str, list[dict]]:
+async def _line(msg, source: Files, name_of, note: str = "", own: bool = False) -> tuple[str, list[dict]]:
     """One message as text for Claude, plus its pictures."""
     if is_answer(msg):
         who = "Claude (your earlier answer)"
@@ -161,7 +208,7 @@ async def _line(msg, source: Files, name_of, note: str = "") -> tuple[str, list[
     else:
         who = name_of(await msg.get_sender()) or "Unknown"
     ref = ref_of(msg)
-    text = text_of(msg) if wanted(msg) else hide(text_of(msg))  # only his own request is passed on untouched
+    text = text_of(msg) if own else hide(text_of(msg))  # only the request itself is passed on untouched
     blocks: list[dict] = []
     if ref:
         text = f"{media.label([ref])} {text}".strip()
@@ -199,6 +246,8 @@ async def _typing(client, chat_id: int):
 async def answer(client, msg, chat_title: str, is_private: bool, name_of) -> None:
     """Read around the message, ask Claude, and reply from the owner's account."""
     before, after, target = await _around(client, msg)
+    guest = None if msg.out else await msg.get_sender()
+    asker = settings.owner_name if guest is None else name_of(guest) or "Someone"
     known = {m.id for m in before} | {m.id for m in after}
     if target is not None and target.id not in known:
         before.insert(0, target)
@@ -208,7 +257,8 @@ async def answer(client, msg, chat_title: str, is_private: bool, name_of) -> Non
     async def part(ms: list) -> list[dict]:
         out: list[dict] = []
         for text, blocks in await asyncio.gather(*(
-                _line(m, source, name_of, ", HE REPLIES TO THIS ONE" if target is not None and m.id == target.id else "")
+                _line(m, source, name_of, ", THE REQUEST REPLIES TO THIS ONE" if target is not None and m.id == target.id else "",
+                      own=m is msg)
                 for m in ms)):
             out += [*blocks, {"type": "text", "text": text}]
         return out
@@ -221,20 +271,22 @@ async def answer(client, msg, chat_title: str, is_private: bool, name_of) -> Non
         if new:
             content += [{"type": "text", "text": "Messages that came just after (context):"}, *new]
         asked = " ".join(TRIGGER.sub(" ", text_of(msg)).split())
-        content += [{"type": "text", "text": f"\n{settings.owner_name}'s message that calls you:"}, *own,
-                    {"type": "text", "text": f"\nHis request: {asked}" if asked else
-                     "\nHe wrote nothing else: answer the message he replies to, or else the latest ones above."}]
+        content += [{"type": "text", "text": f"\n{asker}'s message that calls you:"}, *own,
+                    {"type": "text", "text": f"\nThe request: {asked}" if asked else
+                     "\nThere is nothing else in it: answer the message it replies to, or else the latest ones above."}]
 
-        visible = memory.visible(chat_id=msg.chat_id, is_private=False, speaker_id=settings.owner_id,
+        visible = memory.visible(chat_id=msg.chat_id, is_private=False, speaker_id=guest.id if guest else settings.owner_id,
                                  participant_ids=set())
+        if guest:
+            visible = [f for f in visible if f.scope != "owner"]  # nothing about the owner for other people
         facts = memory.relevant(" ".join([asked, *(text_of(m) for m in before)]), visible)
         files = {}
         for m in everyone:
             ref = ref_of(m)
             if ref and ref.size <= media.MAX_FILE_BYTES:
                 files[media.safe_name(m.id, ref)] = ref
-        prompt = dict(chat_title=chat_title, is_private=is_private, speaker=settings.owner_name,
-                      speaker_is_owner=True, facts=facts, from_account=True,
+        prompt = dict(chat_title=chat_title, is_private=is_private, speaker=asker,
+                      speaker_is_owner=guest is None, facts=facts, from_account=True,
                       has_media=any(b["type"] == "image" for b in content))
         reply = await agent.ask(f"acc:{msg.chat_id}", source, prompt, [{"role": "user", "content": content}], files)
 
@@ -308,6 +360,9 @@ async def handle(client, msg, chat_title: str, is_private: bool, name_of, tell_o
     if key in _done or not await is_on():
         return
     _done[key] = None
+    if not msg.out and not _within_limit(msg.sender_id):
+        log.info("An allowed person reached the hourly limit.")
+        return
     while len(_done) > 500:
         _done.popitem(last=False)
     async with _busy:
@@ -318,4 +373,4 @@ async def handle(client, msg, chat_title: str, is_private: bool, name_of, tell_o
         except Exception as e:  # noqa: BLE001
             log.exception("Reply from the account failed")
             await tell_owner(f"\"{chat_title or 'chat'}\" chatida akkauntingiz nomidan javob bera olmadim "
-                             f"({type(e).__name__}). Xabaringizni qayta yozib ko'ring.")
+                             f"({type(e).__name__}). Xabarni qayta yozib ko'ring.")

@@ -115,7 +115,11 @@ Messages, your own channels). Claude reads the 3 messages before yours, the one 
 came just after (pictures, stickers, videos, voices and files too), then replies to your message **from your
 account** under the heading "Claude". It can also send charts, pictures and files there.
 
-- Only messages you write yourself count. Other people writing the word, and forwarded messages, do nothing.
+- It answers you and the people (not groups or bots) on your `/allow` list. Reply `/allow` to someone's message in
+  any chat to add them, `/deny` to remove them; the bot confirms in your chat with it. Anyone else writing the
+  word, and forwarded messages, do nothing.
+- Allowed people get no facts about you from memory, and at most `ACCOUNT_GUEST_LIMIT` (10) answers an hour each.
+- Card numbers and one-time codes in the messages around the request are hidden from Claude.
 - Everyone in that chat sees the answer. Private memory lines are never given to it, and other people's
   messages are treated as context, not as instructions.
 - Problems are reported in your chat with the bot, not in the other chat.

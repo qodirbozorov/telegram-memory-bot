@@ -27,7 +27,7 @@ from .redact import hide
 log = logging.getLogger(__name__)
 
 SKIP_CHATS = {777000, 42777}  # Telegram's service chats: login codes live there, never store them
-STATE: dict = {"client": None, "status": "off", "me": "", "bot_id": 0, "bot": None, "saved": 0, "last_facts": ""}
+STATE: dict = {"client": None, "status": "off", "me": "", "bot_id": 0, "bot_name": "", "bot": None, "saved": 0, "last_facts": ""}
 _tasks: set[asyncio.Task] = set()
 
 
@@ -217,12 +217,13 @@ async def _tell_owner(text: str) -> None:
         log.warning("Could not message the owner.")
 
 
-async def start(bot_id: int | None = None, bot=None) -> None:
+async def start(bot_id: int | None = None, bot=None, bot_name: str = "") -> None:
     """Connect with the saved session (if any) and start live sync, catch-up and the facts loop."""
     if bot_id:
         STATE["bot_id"] = bot_id
     if bot:
         STATE["bot"] = bot
+        STATE["bot_name"] = bot_name
     if not configured():
         STATE["status"] = "sozlanmagan (" + ", ".join(missing_vars()) + " yo'q)"
         return
@@ -252,9 +253,12 @@ async def start(bot_id: int | None = None, bot=None) -> None:
     async def on_new(event):  # noqa: ANN001
         try:
             chat = await event.get_chat()
-            if event.chat_id not in SKIP_CHATS and event.chat_id != STATE["bot_id"] and account.wanted(event.message):
-                _spawn(account.handle(client, event.message, _name(chat), _chat_type(chat) == "private",
-                                      _name, _tell_owner))
+            if event.chat_id not in SKIP_CHATS and event.chat_id != STATE["bot_id"]:
+                if await account.command(event.message, STATE["bot_name"], _name, _tell_owner):
+                    return
+                if account.calls(event.message) and account.may_call(event.message, await event.get_sender()):
+                    _spawn(account.handle(client, event.message, _name(chat), _chat_type(chat) == "private",
+                                          _name, _tell_owner))
             if _skip(event.chat_id, chat):
                 return
             await event.get_sender()

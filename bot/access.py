@@ -56,6 +56,19 @@ async def allow(who: str) -> dict:
     return e
 
 
+async def allow_person(uid: int, uname: str | None, title: str) -> tuple[dict, bool]:
+    """Add a person whose account is known. Returns (entry, was it new)."""
+    uname = (uname or "").lower() or None
+    e = _find(uid, uname)
+    new = e is None
+    if new:
+        e = {}
+        _entries.append(e)
+    e.update(id=uid, username=uname, title=title or None)
+    await _save()
+    return e, new
+
+
 async def deny(who: str) -> dict | None:
     uid, uname = parse(who)
     e = _find(uid, uname)

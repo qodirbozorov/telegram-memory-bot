@@ -210,7 +210,9 @@ async def list_allowed() -> dict:
 @core.tool(
     "allow_contact",
     "Let the bot answer another person or a group: '@username', a user id, or a group id like -100123. "
-    "A @username gets its id when that person or group first writes. They never get the owner's private memory.",
+    "A @username gets its id when that person or group first writes. They never get the owner's private memory. "
+    "A person (not a group) can then also call Claude with #abduclaude in chats shared with the owner; that answer is "
+    "sent from the owner's own Telegram account.",
     {"type": "object", "properties": {"who": {"type": "string"}}, "required": ["who"]},
     read_only=False,
 )
