@@ -13,7 +13,7 @@ from aiogram.types import (BufferedInputFile, CallbackQuery, InlineKeyboardButto
                            Message)
 from aiogram.utils.chat_action import ChatActionSender
 
-from . import access, brain, llm, tts, userbot, voice
+from . import access, brain, images, llm, tts, userbot, voice
 from .config import settings
 from .importer import parse_memory_file
 from .db import set_setting
@@ -42,6 +42,8 @@ Faqat egasi uchun buyruqlar:
 /connect - Telegram akkauntingizni ulash, /sync - holat, /disconnect
 /voice on|off|auto - ovozli javob
 /voices - ElevenLabs ovozlari, /voice_set <nomi> - tanlash
+
+Rasm yuboring yoki rasmga reply qilib savol yozing - o'qib javob beraman.
 
 Guruhda: meni @mention qiling yoki xabarimga reply qiling."""
 
@@ -84,7 +86,7 @@ async def cmd_help(m: Message) -> None:
         await m.answer(HELP)
     elif m.from_user and (access.user_allowed(m.from_user) or access.chat_allowed(m.chat)
                           or (m.chat.type == ChatType.PRIVATE and _may_use_private(m))):
-        await m.answer("Salom! Savolingizni yozing yoki ovozli xabar yuboring."
+        await m.answer("Salom! Savolingizni yozing, rasm yoki ovozli xabar yuboring."
                        + ("" if m.chat.type == ChatType.PRIVATE else " Guruhda meni @mention qiling yoki xabarimga reply qiling."))
 
 
@@ -217,7 +219,7 @@ async def cmd_import(m: Message, bot: Bot) -> None:
     await m.answer("Xotira faylini (.md, .txt yoki .json) shu chatga yuboring, men uni yuklayman.")
 
 
-@router.message(F.document, F.from_user.id == settings.owner_id)
+@router.message(F.document, F.from_user.id == settings.owner_id, lambda m: not images.is_image(m))
 async def on_owner_document(m: Message, bot: Bot) -> None:
     # Any memory file you send in private chat is imported, with or without a caption.
     # In a group only right after /import.
@@ -479,6 +481,39 @@ def _allowed_here(m: Message) -> bool:
     return access.user_allowed(m.from_user) or access.chat_allowed(m.chat)
 
 
+_albums: dict[tuple[int, str], list[Message]] = {}
+ALBUM_WAIT = 1.0  # seconds without a new picture before an album counts as complete
+
+
+async def _collect_album(m: Message) -> list[Message] | None:
+    """Telegram sends an album as separate messages. The first call returns them all, the others None."""
+    key = (m.chat.id, m.media_group_id)
+    if key in _albums:
+        _albums[key].append(m)
+        return None
+    _albums[key] = [m]
+    seen = 0
+    while seen != len(_albums[key]):
+        seen = len(_albums[key])
+        await asyncio.sleep(ALBUM_WAIT)
+    return sorted(_albums.pop(key), key=lambda x: x.message_id)
+
+
+@router.message(images.is_image)
+async def on_image(m: Message, bot: Bot) -> None:
+    """Photos and pictures sent as files, with or without a caption, alone or as an album."""
+    if not m.from_user or m.from_user.is_bot:
+        return
+    group = [m]
+    if m.media_group_id:
+        group = await _collect_album(m)
+        if group is None:
+            return
+    main = next((x for x in group if x.caption), group[0])
+    await access.observe(main.from_user, main.chat)
+    await _handle_text(main, bot, (main.caption or "").strip(), pictures=[images.ref_of(x) for x in group])
+
+
 @router.message(F.text | F.caption)
 async def on_message(m: Message, bot: Bot) -> None:
     text = (m.text or m.caption or "").strip()
@@ -543,7 +578,8 @@ async def on_voice(m: Message, bot: Bot) -> None:
     await _handle_text(m, bot, full, from_voice=True)
 
 
-async def _handle_text(m: Message, bot: Bot, text: str, from_voice: bool = False) -> None:
+async def _handle_text(m: Message, bot: Bot, text: str, from_voice: bool = False,
+                       pictures: list[images.ImageRef] | None = None) -> None:
     is_private = m.chat.type == ChatType.PRIVATE
     speaker_id = m.from_user.id
     speaker = _name(m)
@@ -562,10 +598,19 @@ async def _handle_text(m: Message, bot: Bot, text: str, from_voice: bool = False
         should_reply = (mode == "all" or (_mentions_me(m, text)
                                           and (mode == "mention" or is_owner or _allowed_here(m))))
 
+    asked = text  # what the person wrote or said, without the [..] marks below
+    pictures = list(pictures or [])
     if from_voice:
         text = f"[ovozli xabar] {text}"
+    if pictures:
+        text = f"[{'rasm' if len(pictures) == 1 else f'{len(pictures)} ta rasm'}] {text}".strip()
+    replied = images.ref_of(m.reply_to_message)
+    if replied:  # a question written as a reply to a picture
+        pictures.append(replied)
+        text = f"[rasmga javob] {text}".strip()
     # Keep group context even when not replying (the bot sees everything only if privacy mode is off).
-    await save_message(m.chat.id, speaker_id, speaker, "user", text)
+    message_id = await save_message(m.chat.id, speaker_id, speaker, "user", text)
+    await images.save_refs(message_id, m.chat.id, pictures)
     if not should_reply:
         return
 
@@ -578,19 +623,26 @@ async def _handle_text(m: Message, bot: Bot, text: str, from_voice: bool = False
     tg_snips = []
     if is_private and is_owner:
         try:
-            tg_snips = await userbot.snippets_for(text)
+            tg_snips = await userbot.snippets_for(asked) if asked else []
         except Exception:  # noqa: BLE001
             log.exception("Telegram snippet search failed")
+    async with ChatActionSender.typing(chat_id=m.chat.id, bot=bot):
+        blocks = await images.blocks_for(bot, [h.id for h in history], message_id)
+    if pictures and not blocks.get(message_id):
+        await m.reply("Rasmni ocholmadim. JPG yoki PNG qilib (20 MB gacha) qayta yuboring.")
+        return
     voice_reply = await tts.want_voice(text, from_voice)
     system = brain.build_system(chat_title=m.chat.title, is_private=is_private, speaker=speaker,
                                 speaker_is_owner=is_owner, facts=facts, voice_reply=voice_reply,
                                 voice_available=tts.enabled() and bool(tts.CURRENT["voice_id"]),
-                                style_examples=await owner_style_examples(), telegram_snippets=tg_snips)
-    messages = brain.build_messages(history, is_private)
+                                style_examples=await owner_style_examples(), telegram_snippets=tg_snips,
+                                has_images=bool(blocks))
+    messages = brain.build_messages(history, is_private, blocks)
 
     try:
         async with ChatActionSender.typing(chat_id=m.chat.id, bot=bot):
-            answer = await llm.chat(system, messages)
+            # Reading out a page of text needs more room than a normal short reply.
+            answer = await llm.chat(system, messages, max_tokens=settings.max_tokens if blocks else None)
     except Exception:  # noqa: BLE001 - tell the user instead of going silent
         log.exception("Claude call failed")
         await m.reply("Hozir javob bera olmadim (API xatosi). Birozdan keyin qayta yozing.")
@@ -600,7 +652,7 @@ async def _handle_text(m: Message, bot: Bot, text: str, from_voice: bool = False
     await save_message(m.chat.id, ME["id"], "assistant", "assistant", answer)
     _spawn(prune_history(m.chat.id))
 
-    if len(text) >= 12:
+    if (asked if pictures else len(text) >= 12):
         related = memory.relevant(text, visible, limit=20)
         _spawn(brain.learn(
             exchange=[f"{speaker}: {text}", f"Assistant: {answer[:1500]}"],

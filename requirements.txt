@@ -6,3 +6,4 @@ aiosqlite>=0.20
 python-dotenv>=1.0
 telethon>=1.36,<2
 cryptography>=42
+Pillow>=11

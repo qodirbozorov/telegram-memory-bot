@@ -77,6 +77,18 @@ real chats without any backfill command.
 The session gives full access to your account, and the MCP address can now read your synced chats:
 keep `MCP_AUTH_TOKEN` and the Railway project private.
 
+## Pictures
+
+Send a photo (or a picture as a file), with or without a question, and Claude looks at it: reads text,
+receipts and screenshots, describes, translates. No extra key is needed.
+
+- Private chat: every picture from you (or allowed users). An album is answered once, as a whole.
+- Groups: write the question with @mention as the photo's caption, or **reply to a photo** with an @mention.
+- Follow-up questions work: the last 3 pictures within the latest 10 messages are sent along again.
+- Only Telegram's file id is stored (table `message_images`), never the picture. Large pictures are
+  scaled to 2000 px. HEIC and SVG files can't be read; send those as a normal photo.
+- Pictures cost API tokens, so a message with pictures costs more than plain text.
+
 ## Voice messages
 
 Voice notes, audio files and round videos are sent to ElevenLabs Speech-to-Text (`scribe_v2`),

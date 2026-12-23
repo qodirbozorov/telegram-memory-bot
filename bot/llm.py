@@ -21,13 +21,13 @@ def _text(response) -> str:
     return "".join(b.text for b in response.content if getattr(b, "type", "") == "text").strip()
 
 
-async def chat(system: str, messages: list[dict]) -> str:
+async def chat(system: str, messages: list[dict], max_tokens: int | None = None) -> str:
     """Return Claude's reply text. Thinking stays on (it cannot be turned off on Claude Opus 5.5);
     CHAT_EFFORT controls how much it thinks."""
     global _fallbacks_ok
     common = dict(
         model=settings.model,
-        max_tokens=settings.chat_max_tokens,
+        max_tokens=max_tokens or settings.chat_max_tokens,
         system=system,
         messages=messages,
         output_config={"effort": settings.chat_effort},

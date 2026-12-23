@@ -54,6 +54,19 @@ class ChatMessage(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class MessageImage(Base):
+    """A picture that belongs to a stored chat message (Telegram's file id, not the picture itself)."""
+
+    __tablename__ = "message_images"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    message_id: Mapped[int] = mapped_column(Integer, index=True)  # ChatMessage.id
+    chat_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    file_id: Mapped[str] = mapped_column(Text)
+    unique_id: Mapped[str] = mapped_column(String(128), default="")
+    size: Mapped[int] = mapped_column(BigInteger, default=0)
+
+
 class TgMessage(Base):
     """Messages from the owner's own Telegram account (userbot sync)."""
 

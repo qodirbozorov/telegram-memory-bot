@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from sqlalchemy import delete, select
 
 from .config import settings
-from .db import ChatMessage, Fact, Session, utcnow
+from .db import ChatMessage, Fact, MessageImage, Session, utcnow
 
 APOSTROPHES = str.maketrans({"’": "'", "‘": "'", "`": "'", "ʻ": "'", "ʼ": "'", "´": "'"})
 WORD = re.compile(r"[\w']+", re.UNICODE)
@@ -181,10 +181,12 @@ class MemoryStore:
 
 
 # ---------- short-term chat history ----------
-async def save_message(chat_id: int, user_id: int, author: str, role: str, text: str) -> None:
+async def save_message(chat_id: int, user_id: int, author: str, role: str, text: str) -> int:
     async with Session() as s:
-        s.add(ChatMessage(chat_id=chat_id, user_id=user_id, author=author[:128], role=role, text=text[:8000]))
+        row = ChatMessage(chat_id=chat_id, user_id=user_id, author=author[:128], role=role, text=text[:8000])
+        s.add(row)
         await s.commit()
+    return row.id
 
 
 async def recent_messages(chat_id: int, limit: int | None = None) -> list[ChatMessage]:
@@ -205,12 +207,15 @@ async def prune_history(chat_id: int, keep: int = 300) -> None:
         )).scalars().first()
         if ids:
             await s.execute(delete(ChatMessage).where(ChatMessage.chat_id == chat_id, ChatMessage.id <= ids))
+            await s.execute(delete(MessageImage).where(MessageImage.chat_id == chat_id,
+                                                       MessageImage.message_id <= ids))
             await s.commit()
 
 
 async def clear_history(chat_id: int) -> None:
     async with Session() as s:
         await s.execute(delete(ChatMessage).where(ChatMessage.chat_id == chat_id))
+        await s.execute(delete(MessageImage).where(MessageImage.chat_id == chat_id))
         await s.commit()
 
 
