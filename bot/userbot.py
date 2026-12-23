@@ -22,6 +22,7 @@ from .config import settings
 from .db import Session, TgMessage, get_setting, save_tg_messages, set_setting
 from .llm import json_call
 from .memory import memory
+from .redact import hide
 
 log = logging.getLogger(__name__)
 
@@ -29,8 +30,6 @@ SKIP_CHATS = {777000, 42777}  # Telegram's service chats: login codes live there
 STATE: dict = {"client": None, "status": "off", "me": "", "bot_id": 0, "bot": None, "saved": 0, "last_facts": ""}
 _tasks: set[asyncio.Task] = set()
 
-CARD = re.compile(r"\b(?:\d[ -]?){13,19}\b")
-CODEY = re.compile(r"(?i)\b(code|kod|код|parol|password|пароль|pin)\b[^\n]{0,20}?\b\d{4,8}\b")
 
 
 def configured() -> bool:
@@ -163,8 +162,7 @@ def _spawn(coro) -> None:
 
 
 def _clean(text: str) -> str:
-    text = CARD.sub("[raqam]", text)
-    return CODEY.sub(lambda m: m.group(1) + " [yashirildi]", text)[:4000]
+    return hide(text)[:4000]
 
 
 def _name(entity) -> str:
@@ -310,7 +308,9 @@ async def _catch_up(client) -> None:
     try:
         async for dialog in client.iter_dialogs(limit=150):
             if dialog.date and dialog.date < since:
-                break  # dialogs come newest first
+                if dialog.pinned:
+                    continue  # pinned chats come first, however old they are
+                break  # the rest come newest first
             if _skip(dialog.id, dialog.entity):
                 continue
             rows = []

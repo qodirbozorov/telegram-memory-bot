@@ -18,6 +18,7 @@ from . import agent, deliver, md, media
 from .config import settings
 from .db import get_setting
 from .memory import memory
+from .redact import hide
 
 log = logging.getLogger(__name__)
 
@@ -160,7 +161,7 @@ async def _line(msg, source: Files, name_of, note: str = "") -> tuple[str, list[
     else:
         who = name_of(await msg.get_sender()) or "Unknown"
     ref = ref_of(msg)
-    text = text_of(msg)
+    text = text_of(msg) if wanted(msg) else hide(text_of(msg))  # only his own request is passed on untouched
     blocks: list[dict] = []
     if ref:
         text = f"{media.label([ref])} {text}".strip()
