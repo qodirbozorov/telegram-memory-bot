@@ -13,10 +13,10 @@ from aiogram.types import (BufferedInputFile, CallbackQuery, InlineKeyboardButto
                            Message)
 from aiogram.utils.chat_action import ChatActionSender
 
-from . import access, brain, deliver, llm, md, media, tts, userbot, voice
+from . import access, account, agent, brain, deliver, md, media, tts, userbot, voice
 from .config import settings
 from .importer import parse_memory_file
-from .db import get_setting, set_setting
+from .db import set_setting
 from .memory import (clear_history, memory, owner_style_examples, prune_history, recent_messages,
                      save_message)
 
@@ -40,6 +40,7 @@ Faqat egasi uchun buyruqlar:
 /status - model, xotira hajmi
 /allow @nom yoki id - boshqaga ham javob berish, /deny, /allowed - ro'yxat
 /connect - Telegram akkauntingizni ulash, /sync - holat, /disconnect
+/abduclaude on|off - istalgan chatda @abduclaude yoki #abduclaude yozsangiz, akkauntingizdan javob berish
 /voice on|off|auto - ovozli javob
 /voices - ElevenLabs ovozlari, /voice_set <nomi> - tanlash
 
@@ -324,6 +325,21 @@ async def cmd_sync(m: Message, command: CommandObject) -> None:
     await m.answer(await userbot.status_text())
 
 
+@router.message(Command("abduclaude"), F.from_user.id == settings.owner_id)
+async def cmd_account(m: Message, command: CommandObject) -> None:
+    arg = (command.args or "").strip().lower()
+    if arg in {"on", "off"}:
+        await set_setting("account_replies", arg)
+    on = await account.is_on()
+    lines = [f"Akkauntingiz nomidan javob berish: {'yoqilgan' if on else 'o`chirilgan'}.",
+             f"Akkaunt: {userbot.STATE['status']}"]
+    if on:
+        words = " yoki ".join(f"@{w}, #{w}" for w in settings.account_triggers)
+        lines.append(f"Istalgan chatda {words} deb yozing. Faqat o'zingiz yozgan xabarlarga ishlaydi.")
+    lines.append("O'zgartirish: /abduclaude on | off")
+    await m.answer("\n".join(lines))
+
+
 def _login_waiting(m: Message) -> bool:
     lg = userbot.LOGIN.get("owner")
     return bool(lg and lg.step in {"phone", "code", "password"} and m.from_user
@@ -591,9 +607,6 @@ async def on_voice(m: Message, bot: Bot) -> None:
     await _handle_text(m, bot, full, from_voice=True)
 
 
-MARK = re.compile(r"^\s*\[(?:\d+ ta )?(?:rasm|stiker|aylana video|video|gif|fayl|ovozli xabar|yuborildi)\b[^\]\n]*\]\s*", re.I)
-
-
 async def _handle_text(m: Message, bot: Bot, text: str, from_voice: bool = False,
                        refs: list[media.Ref] | None = None) -> None:
     is_private = m.chat.type == ChatType.PRIVATE
@@ -676,15 +689,13 @@ async def _answer(m: Message, bot: Bot, asked: str, from_voice: bool, refs: list
     messages = brain.build_messages(history, is_private, seen.blocks)
 
     try:
-        reply = await _ask(m.chat.id, bot, prompt, messages, seen)
+        reply = await agent.ask(str(m.chat.id), bot, prompt, messages, seen.files)
     except Exception:  # noqa: BLE001 - tell the user instead of going silent
         log.exception("Claude call failed")
         await m.reply("Hozir javob bera olmadim (API xatosi). Birozdan keyin qayta yozing.")
         return
 
-    answer = reply.text
-    while MARK.match(answer):
-        answer = MARK.sub("", answer, count=1)
+    answer = agent.clean(reply.text)
     if not answer and not reply.files:
         answer = "…"
     sent = await _deliver(m, bot, answer, reply.files, voice_reply)
@@ -699,28 +710,3 @@ async def _answer(m: Message, bot: Bot, asked: str, from_voice: bool, refs: list
             speaker_id=speaker_id, speaker_name=speaker, chat_id=m.chat.id,
             is_private=is_private, related=related,
         ))
-
-
-async def _ask(chat_id: int, bot: Bot, prompt: dict, messages: list[dict], seen: media.Seen) -> llm.Reply:
-    """Claude's reply, with its sandbox if possible. Each chat keeps its own sandbox, so
-    "make the chart blue" can continue from the earlier files."""
-    if settings.sandbox:
-        async def loader(name: str) -> tuple[bytes, str]:
-            ref = seen.files[name]
-            return await media.download(bot, ref), ref.mime
-
-        key = f"sandbox:{chat_id}"
-        old = await get_setting(key)
-        names = list(seen.files)
-        try:
-            reply = await llm.work(brain.build_system(**prompt, sandbox=True, files=names), messages,
-                                   container=old, names=names, loader=loader)
-        except Exception:  # noqa: BLE001 - a problem with the sandbox must not silence the bot
-            log.exception("Reply with the sandbox failed, answering without it")
-        else:
-            if reply.container != old:
-                await set_setting(key, reply.container)
-            return reply
-    return llm.Reply(await llm.chat(brain.build_system(**prompt), messages,
-                                    # Reading out a page of text needs more room than a short reply.
-                                    max_tokens=settings.max_tokens))

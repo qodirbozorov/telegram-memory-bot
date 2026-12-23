@@ -28,6 +28,7 @@ COMMANDS = [
     BotCommand(command="chatid", description="Chat id"),
     BotCommand(command="voice", description="Ovozli javob: on/off/auto"),
     BotCommand(command="connect", description="Telegram akkauntni ulash"),
+    BotCommand(command="abduclaude", description="Akkauntdan javob: on/off"),
     BotCommand(command="sync", description="Sinxronlash holati"),
     BotCommand(command="voices", description="ElevenLabs ovozlari"),
 ]
@@ -42,7 +43,7 @@ async def _prepare(bot: Bot) -> None:
     ME["id"], ME["username"] = me.id, me.username or ""
     await bot.set_my_commands(COMMANDS)
     try:
-        await userbot.start(bot_id=me.id)
+        await userbot.start(bot_id=me.id, bot=bot)
     except Exception:  # noqa: BLE001 - the bot must run even if the userbot can't
         log.exception("Userbot did not start")
     log.info("Bot @%s ready. Memory: %d facts. Model: %s", ME["username"], memory.count(), settings.model)

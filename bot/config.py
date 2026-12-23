@@ -126,6 +126,12 @@ class Settings:
     # How often new chats are turned into memory lines (hours).
     userbot_facts_every_hours: int = field(default_factory=lambda: _int("USERBOT_FACTS_EVERY_HOURS", 6))
 
+    # Words that make Claude answer from the owner's own account when HE writes them as @word or #word.
+    account_triggers: tuple[str, ...] = field(default_factory=lambda: tuple(
+        w.strip().lstrip("@#").lower() for w in os.getenv("ACCOUNT_TRIGGERS", "abduclaude").split(",") if w.strip(" @#")))
+    # How many messages before (and after) that one Claude reads.
+    account_context: int = field(default_factory=lambda: _int("ACCOUNT_CONTEXT", 3))
+
     # Remote MCP connector (/mcp). 24+ random characters; empty = off.
     mcp_auth_token: str = field(default_factory=lambda: os.getenv("MCP_AUTH_TOKEN", "").strip())
 

@@ -36,7 +36,7 @@ async def text(m: Message, answer: str, reply: bool = True) -> None:
             await send(part)
 
 
-def _is_photo(name: str, raw: bytes) -> bool:
+def is_photo(name: str, raw: bytes) -> bool:
     """Telegram takes a picture as a photo up to 10 MB, width + height 10000, and sides at most 20:1."""
     if Path(name).suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp"} or len(raw) > 10_000_000:
         return False
@@ -61,7 +61,7 @@ async def everything(m: Message, answer: str, files: list[tuple[str, bytes]], se
         else:
             await text(m, answer)
 
-    photos = [f for f in files if _is_photo(*f)]
+    photos = [f for f in files if is_photo(*f)]
     others = [f for f in files if f not in photos]
     sent: list[str] = []
 

@@ -346,14 +346,14 @@ async def for_reply(bot: Bot, history_ids: list[int], current_id: int) -> Seen:
     files: dict[str, Ref] = {}
     for r in rows[-20:]:
         if r.size <= MAX_FILE_BYTES:
-            files[_file_name(r)] = _row_ref(r)
+            files[safe_name(r.id, _row_ref(r))] = _row_ref(r)
     return Seen(blocks, files)
 
 
-def _file_name(r: MessageMedia) -> str:
+def safe_name(number: int, ref: Ref) -> str:
     """A safe, unique name for the sandbox."""
-    base = re.sub(r"[^\w.\-]+", "_", Path(r.name).name).strip("._") if "sticker" not in r.kind else ""
+    base = re.sub(r"[^\w.\-]+", "_", Path(ref.name).name).strip("._") if "sticker" not in ref.kind else ""
     if "." not in base:
-        ext = "png" if r.mime == "image/png" else _EXT[r.kind]
-        base = f"{base or NAMES[r.kind].replace(' ', '_')}.{ext}"
-    return f"{r.id}_{base[-80:]}"
+        ext = "png" if ref.mime == "image/png" else _EXT[ref.kind]
+        base = f"{base or NAMES[ref.kind].replace(' ', '_')}.{ext}"
+    return f"{number}_{base[-80:]}"

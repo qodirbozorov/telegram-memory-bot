@@ -108,6 +108,23 @@ Anthropic gives 1,550 free container hours a month, then $0.05 an hour; tokens a
 picture or file costs clearly more than a chat reply. `SANDBOX=false` turns it off. If a reply with the sandbox
 fails, the bot answers without it. It can't make photo-like AI pictures.
 
+## Answers from your own account (@abduclaude / #abduclaude)
+
+After `/connect`, write a message with `@abduclaude` or `#abduclaude` in any chat (groups, private chats, Saved
+Messages, your own channels). Claude reads the 3 messages before yours, the one you reply to, and up to 3 that
+came just after (pictures, stickers, videos, voices and files too), then replies to your message **from your
+account** under the heading "Claude". It can also send charts, pictures and files there.
+
+- Only messages you write yourself count. Other people writing the word, and forwarded messages, do nothing.
+- Everyone in that chat sees the answer. Private memory lines are never given to it, and other people's
+  messages are treated as context, not as instructions.
+- Problems are reported in your chat with the bot, not in the other chat.
+- Real tables from a personal account need Telegram Premium. Without it, a small table is sent as aligned
+  text and a wide one as a list.
+- `/abduclaude off` stops it, `/abduclaude on` starts it again. `ACCOUNT_TRIGGERS` changes the word,
+  `ACCOUNT_CONTEXT` how many messages it reads.
+- The connected account must be the one in `OWNER_ID`.
+
 ## Voice messages
 
 Voice notes and audio files are sent to ElevenLabs Speech-to-Text (`scribe_v2`),

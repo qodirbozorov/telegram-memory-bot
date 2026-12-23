@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 
+from . import account
 from .config import settings
 from .db import Session, TgMessage, get_setting, save_tg_messages, set_setting
 from .llm import json_call
@@ -25,7 +26,7 @@ from .memory import memory
 log = logging.getLogger(__name__)
 
 SKIP_CHATS = {777000, 42777}  # Telegram's service chats: login codes live there, never store them
-STATE: dict = {"client": None, "status": "off", "me": "", "bot_id": 0, "saved": 0, "last_facts": ""}
+STATE: dict = {"client": None, "status": "off", "me": "", "bot_id": 0, "bot": None, "saved": 0, "last_facts": ""}
 _tasks: set[asyncio.Task] = set()
 
 CARD = re.compile(r"\b(?:\d[ -]?){13,19}\b")
@@ -134,7 +135,10 @@ class Login:
         self.client = None
         self.step = "done"
         await start()
-        return ("Ulandi. Endi yangi xabarlaringiz avtomatik saqlanadi, oxirgi "
+        if not STATE["client"]:
+            return f"Ulanmadi: {STATE['status']}"
+        return ("Ulandi. Istalgan chatda @abduclaude yoki #abduclaude deb yozsangiz, akkauntingizdan javob beraman "
+                "(/abduclaude on|off). Endi yangi xabarlaringiz avtomatik saqlanadi, oxirgi "
                 f"{settings.userbot_catchup_days} kunlik chatlar yig'ilmoqda, har "
                 f"{settings.userbot_facts_every_hours} soatda muhim narsalar xotiraga yoziladi. Holat: /sync")
 
@@ -186,7 +190,8 @@ def _chat_type(entity) -> str:
 
 
 def _row(msg, chat_entity, chat_id: int) -> dict | None:
-    text = msg.message or ""
+    text = account.text_of(msg)
+    claude = account.is_answer(msg)  # written by Claude, so it says nothing about the owner
     if not text and msg.media:
         text = f"[{type(msg.media).__name__.replace('MessageMedia', '').lower() or 'media'}]"
     if not text:
@@ -195,8 +200,8 @@ def _row(msg, chat_entity, chat_id: int) -> dict | None:
     return {
         "chat_id": chat_id, "msg_id": msg.id,
         "chat_title": _name(chat_entity)[:256], "chat_type": _chat_type(chat_entity),
-        "sender_id": msg.sender_id or 0, "sender_name": ("Men" if msg.out else _name(sender))[:256],
-        "outgoing": bool(msg.out), "date": msg.date or datetime.now(timezone.utc), "text": _clean(text),
+        "sender_id": msg.sender_id or 0, "sender_name": ("Claude" if claude else "Men" if msg.out else _name(sender))[:256],
+        "outgoing": bool(msg.out) and not claude, "date": msg.date or datetime.now(timezone.utc), "text": _clean(text),
     }
 
 
@@ -207,10 +212,19 @@ def _skip(chat_id: int, chat_entity) -> bool:
     return _chat_type(chat_entity) == "channel" and not getattr(chat_entity, "creator", False)
 
 
-async def start(bot_id: int | None = None) -> None:
+async def _tell_owner(text: str) -> None:
+    try:
+        await STATE["bot"].send_message(settings.owner_id, text)
+    except Exception:  # noqa: BLE001
+        log.warning("Could not message the owner.")
+
+
+async def start(bot_id: int | None = None, bot=None) -> None:
     """Connect with the saved session (if any) and start live sync, catch-up and the facts loop."""
     if bot_id:
         STATE["bot_id"] = bot_id
+    if bot:
+        STATE["bot"] = bot
     if not configured():
         STATE["status"] = "sozlanmagan (" + ", ".join(missing_vars()) + " yo'q)"
         return
@@ -228,6 +242,11 @@ async def start(bot_id: int | None = None) -> None:
         await client.disconnect()
         return
     me = await client.get_me()
+    if me.id != settings.owner_id:
+        STATE["status"] = "boshqa akkaunt ulangan, OWNER_ID'dagi akkauntni ulang (/connect)"
+        log.warning("The connected account is not the owner's; not using it.")
+        await client.disconnect()
+        return
     STATE.update(client=client, status="ulangan", me=_name(me))
     log.info("Userbot connected as %s.", STATE["me"])
 
@@ -235,6 +254,9 @@ async def start(bot_id: int | None = None) -> None:
     async def on_new(event):  # noqa: ANN001
         try:
             chat = await event.get_chat()
+            if event.chat_id not in SKIP_CHATS and event.chat_id != STATE["bot_id"] and account.wanted(event.message):
+                _spawn(account.handle(client, event.message, _name(chat), _chat_type(chat) == "private",
+                                      _name, _tell_owner))
             if _skip(event.chat_id, chat):
                 return
             await event.get_sender()

@@ -126,6 +126,44 @@ def _table_text(rows: list[str]) -> str:
     return "<pre>" + html.escape("\n".join(lines), quote=False) + "</pre>"
 
 
+def flat_tables(text: str, narrow: int = 32) -> str:
+    """Tables for messages that can't have real ones: a small table as aligned text, a wide one as a list
+    ("**first cell**" and then "column: value" lines), because wide aligned text breaks on a phone."""
+    out: list[str] = []
+    fenced = False
+    lines = text.split("\n")
+    i = 0
+    while i < len(lines):
+        if lines[i].lstrip().startswith("```"):
+            fenced = not fenced
+        if fenced or not _table_at(lines, i):
+            out.append(lines[i])
+            i += 1
+            continue
+        j = i + 2
+        while j < len(lines) and "|" in lines[j]:
+            j += 1
+        head, rows = _cells(lines[i]), [_cells(x) for x in lines[i + 2:j]]
+        cols = max(len(r) for r in [head, *rows])
+        head, rows = head + [""] * (cols - len(head)), [r + [""] * (cols - len(r)) for r in rows]
+        widths = [max(len(r[c]) for r in [head, *rows]) for c in range(cols)]
+        if sum(widths) + 3 * (cols - 1) <= narrow:
+            def draw(r: list[str]) -> str:
+                return " | ".join(c.ljust(widths[k]) for k, c in enumerate(r)).rstrip()
+            out += ["```", draw(head), "-+-".join("-" * w for w in widths), *map(draw, rows), "```"]
+        elif cols == 2:
+            out += [f"- **{r[0]}**: {r[1]}" if r[0] else f"- {r[1]}" for r in rows]
+        else:
+            for r in rows:
+                if out and out[-1].strip():
+                    out.append("")
+                out.append(f"**{r[0] or '-'}**")
+                out += [f"- {head[k]}: {r[k]}" if head[k] else f"- {r[k]}" for k in range(1, cols) if r[k]]
+            out.append("")
+        i = j
+    return "\n".join(out).strip("\n")
+
+
 def to_html(text: str) -> str:
     out: list[str] = []
     pos = 0
