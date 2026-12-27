@@ -77,7 +77,7 @@ def build_system(*, chat_title: str | None, is_private: bool, speaker: str, spea
     lines.append(
         "Marks in square brackets at the start of messages, like [rasm], [stiker], [video, 12 s] or [yuborildi: ...], "
         "are added by the system. Never write them yourself, and never say you sent a file unless you made it in "
-        "this reply."
+        "this reply. (Directions for the voice, when your reply is spoken, are a different thing.)"
     )
     if from_account:
         caller = owner if speaker_is_owner else speaker
@@ -102,11 +102,25 @@ def build_system(*, chat_title: str | None, is_private: bool, speaker: str, spea
             "Your reply will be turned into a voice note with ElevenLabs and sent as audio, in the owner's chosen "
             "voice. Keep it short (a few spoken sentences). The voice reads exactly what is written and takes its tone and "
             "pauses from the punctuation, so write it to be heard: whole, correctly spelled words, capital letters, commas and full "
-            "stops where a speaker would pause, an empty line between thoughts. No lists, links, emoji, symbols or [tags], and no chat "
+            "stops where a speaker would pause, an empty line between thoughts. No lists, links, emoji or symbols, and no chat "
             "shortenings (even if his own messages below have them). Write numbers, dates, prices and units as words, in the "
             "language of the reply. Never say you can't speak or send audio. If the person asks you to "
             "read, say or TTS a given text, reply with exactly that text (lightly cleaned up for speaking) and nothing else."
         )
+        if settings.elevenlabs_tts_model.startswith(("eleven_v3", "eleven_v4")):
+            lines.append(
+                "The voice can act. Directions go in square brackets, always in English, right before the words they apply to, "
+                "and are performed, not read aloud: feelings and manner ([sad], [excited], [crying], [angry], [tired], [sarcastic], "
+                "[drunk, slurred speech], [whispers], [shouting], [warm, gentle]) and sounds ([sighs], [laughs], [soft chuckle], "
+                "[inhales deeply], [clears throat], [short pause]). Any short description of how to speak works. "
+                "When the request asks for a feeling, a manner or a sound, in any language and in brackets or not (\"[yig'layotgan "
+                "tonda]\", \"xafa ohangda\", \"xo'rsinib ayt\"), that is a direction: never read it out, turn it into English tags. "
+                "One for the whole text goes at the start and again every two or three sentences, so that it doesn't fade, with a "
+                "fitting sound where a person would make one (crying: [sniffles], [voice breaking]; sad: [sighs]). One in the middle "
+                "of the text stays at that place. Keep the words of a given text as they are; you may add '...' for a pause and "
+                "CAPITALS for a stressed word. When no feeling is asked for, speak normally: a tag only where the moment plainly "
+                "calls for it, one at most."
+            )
     elif voice_available:
         lines.append(
             "You can also answer with a voice note (ElevenLabs TTS): "

@@ -156,6 +156,9 @@ voice from your ElevenLabs account. The log shows which voice it picked, by name
 - `/voices` lists your voices, `/voice_set <name>` picks one.
 - `/voice_tune [text]` sends the same text with three v4 settings (stability / similarity) and saves the one you pick.
   The default is what the ElevenLabs site starts with (0.5 / 0.75).
+- Feelings and sounds: ask in any words ("xafa ohangda ovozli ayt") or put a tag in the text ("[xo'rsinib]", "[drunk]").
+  Claude turns them into English Eleven v4 tags; they never show up in text messages or the history. Tagged speech uses a
+  stability of at most 0.3, so that the voice can move.
 - Replies longer than `VOICE_TEXT_TOO_OVER` characters (700) also come as text.
 - The Dockerfile installs ffmpeg to turn the audio into a Telegram voice note.
 

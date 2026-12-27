@@ -172,7 +172,8 @@ async def get_chat_history(chat_id: int | None = None, since: str | None = None,
     "Make the bot send Abduqodir (only him, in his private chat with the bot) a Telegram voice note that "
     "says the given text, in his chosen ElevenLabs voice. Optionally send the text too.",
     {"type": "object", "properties": {
-        "text": {"type": "string", "description": "What the voice note should say (up to ~4500 characters)"},
+        "text": {"type": "string", "description": "What the voice note should say (up to ~4500 characters). English "
+                 "directions in square brackets are acted, not read: [sad], [sighs], [laughs], [whispers], [short pause]"},
         "also_text": {"type": "boolean", "description": "Also send the same text as a message"},
     }, "required": ["text"]},
     read_only=False,
@@ -191,9 +192,9 @@ async def send_voice_message(text: str, also_text: bool = False) -> dict:
     ogg = await tts.synthesize(text)
     msg = await bot.send_voice(settings.owner_id, BufferedInputFile(ogg, filename="xabar.ogg"))
     if also_text:
-        await bot.send_message(settings.owner_id, text[:4000])
+        await bot.send_message(settings.owner_id, tts.without_tags(text)[:4000])
     await save_message(settings.owner_id, msg.from_user.id if msg.from_user else 0, "assistant", "assistant",
-                       f"[ovozli xabar, Claude orqali] {text}")
+                       f"[ovozli xabar, Claude orqali] {tts.without_tags(text)}")
     return {"sent": True, "voice": tts.CURRENT["name"], "message_id": msg.message_id}
 
 

@@ -298,7 +298,10 @@ async def answer(client, msg, chat_title: str, is_private: bool, name_of) -> Non
     text = TRIGGER.sub(lambda m: m.group(0)[1:], agent.clean(reply.text)).strip()  # never call itself again
     if not text and not reply.files:
         raise RuntimeError("empty answer")
-    if voice and text and await _send_voice(client, msg, text):
+    spoken = text
+    if voice:
+        text = tts.without_tags(text)
+    if voice and text and await _send_voice(client, msg, spoken):
         text = text if md.needs_rich(text) or len(text) > settings.voice_text_too_over else ""
         if not text and not reply.files:
             return

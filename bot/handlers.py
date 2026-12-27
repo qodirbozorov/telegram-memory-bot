@@ -42,6 +42,7 @@ Faqat egasi uchun buyruqlar:
 /connect - Telegram akkauntingizni ulash, /sync - holat, /disconnect
 /abduclaude on|off - istalgan chatda @abduclaude yoki #abduclaude yozsangiz, akkauntingizdan javob berish ("ovozli qilib jo'nat" desangiz, ovozli xabar)
 /voice on|off|auto - ovozli javob
+Ovozda emotsiya: "xafa ohangda ovozli ayt" yoki matn ichida [xo'rsinib], [kulib], [pichirlab]
 /voices - ElevenLabs ovozlari, /voice_set <nomi> - tanlash, /voice_tune - eng o'xshash variantni tanlash
 
 Rasm, stiker, aylana video, video, GIF yoki fayl yuboring (yoki ularga reply qiling) - ko'rib javob beraman.
@@ -381,9 +382,10 @@ async def _deliver(m: Message, bot: Bot, answer: str, files: list[tuple[str, byt
     """Send the answer (as a voice note when wanted, and as text too if it is long or has a table) and the
     files. Returns the names of the files that were sent."""
     if voice_reply and answer:
+        spoken, answer = answer, tts.without_tags(answer)
         try:
             async with ChatActionSender.record_voice(chat_id=m.chat.id, bot=bot):
-                ogg = await tts.synthesize(answer)
+                ogg = await tts.synthesize(spoken)
             file = BufferedInputFile(ogg, filename="javob.ogg")
             if m.chat.type == ChatType.PRIVATE:
                 await m.answer_voice(file)
@@ -742,6 +744,8 @@ async def _answer(m: Message, bot: Bot, asked: str, from_voice: bool, refs: list
     if not answer and not reply.files:
         answer = "…"
     sent = await _deliver(m, bot, answer, reply.files, voice_reply)
+    if voice_reply:
+        answer = tts.without_tags(answer)  # [sighs] is for the voice, not for the history
     stored = (f"[yuborildi: {', '.join(sent)}] " if sent else "") + answer
     await save_message(m.chat.id, ME["id"], "assistant", "assistant", stored.strip())
     _spawn(prune_history(m.chat.id))

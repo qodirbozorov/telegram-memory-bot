@@ -19,6 +19,8 @@ MAX_CHARS = 4500  # about 5 minutes of speech
 # (stability, similarity) for Eleven v4, which has only these two controls. The first one is what the ElevenLabs
 # site starts with; /voice_tune sends one sample of each and saves the one that is picked.
 TUNES = {"a": (0.5, 0.75), "b": (0.5, 0.95), "c": (0.3, 0.85)}
+# Text with [tags] is acted, and a high stability holds the voice back, so it gets at most this much.
+ACTED_STABILITY = 0.3
 
 # The voice in use: {"voice_id": ..., "name": ...}. Filled by choose_voice() at start-up.
 CURRENT: dict[str, str] = {"voice_id": "", "name": ""}
@@ -158,7 +160,38 @@ async def shape(ogg: bytes) -> tuple[int, bytes]:
     return max(1, round(len(samples) / 8000)), bytes(round(31 * x / top) for x in loud)
 
 
+# [sighs], [crying]: Eleven v3 and v4 act these instead of reading them. They are free-form, but in English, so the
+# usual Uzbek ones are translated in case Claude (or whoever typed the text) left them in Uzbek.
+TAG = re.compile(r"\[([^\[\]\n]{1,80})\](?!\()")  # not a [link](...)
+UZBEK_TAGS = [(re.compile(uz), en) for uz, en in (
+    (r"xo'rsin|xursin|uh tort", "sighs"), (r"yig'la|yig'i|yigla", "crying"), (r"jilmay|tabassum", "smiling, warm"),
+    (r"\bkul", "laughs"), (r"pichir|shivir", "whispers"), (r"baqir|qichqir", "shouting"),
+    (r"\bmast", "drunk, slurred speech"), (r"xafa|g'amgin|ma'yus", "sad"), (r"jahl|g'azab|asabiy|achchiq", "angry"),
+    (r"hayajon", "excited"), (r"xursand|quvnoq|shodon", "happy"), (r"charcha|horg'in", "tired"), (r"qo'rq", "scared"),
+    (r"hayron|hayrat|ajablan", "surprised"), (r"kinoya|piching", "sarcastic"), (r"sokin|xotirjam", "calm"),
+    (r"jiddiy", "serious"), (r"mehr|iliq", "warm, gentle"), (r"pauza|\bjim", "short pause"), (r"nafas", "inhales deeply"),
+    (r"o'yla", "thoughtful"), (r"uyal", "shy"), (r"yo'tal", "coughs"), (r"uyqu", "sleepy"))]
+
 EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D\u20E3]+")
+
+
+def can_act() -> bool:
+    return settings.elevenlabs_tts_model.startswith(("eleven_v3", "eleven_v4"))
+
+
+def _tag(m: re.Match) -> str:
+    inner = " ".join(m.group(1).lower().split())
+    for uz, en in UZBEK_TAGS:
+        if uz.search(inner):
+            return f"[{en}]"
+    # A footnote like [1], or a tag the voice would not understand, is left out rather than read aloud.
+    return f"[{inner}]" if re.fullmatch(r"[a-z][a-z ,-]*", inner) else ""
+
+
+def without_tags(text: str) -> str:
+    """The same answer for reading: sent as text, or kept in the history."""
+    plain = re.sub(r"[ \t]+([.,!?…])", r"\1", re.sub(r"[ \t]{2,}", " ", TAG.sub("", text)))
+    return "\n".join(line.strip() for line in plain.splitlines()).strip() or text
 
 
 def _clean_for_speech(text: str) -> str:
@@ -166,6 +199,7 @@ def _clean_for_speech(text: str) -> str:
     those stay (and are added where a line has none); Markdown, links and emoji go."""
     text = re.sub(r"(?<=\w)[`´‘’ʻʼ](?=\w)", "'", text)  # o`zbek, oʻzbek, o‘zbek -> o'zbek
     text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
+    text = TAG.sub(_tag, text) if can_act() else TAG.sub("", text)
     text = re.sub(r"https?://\S+", "", text)
     text = EMOJI.sub("", text)
     text = re.sub(r"(?<=\w)_(?=\w)", " ", text)  # voice_tune -> voice tune
@@ -177,10 +211,10 @@ def _clean_for_speech(text: str) -> str:
             line = " ".join(re.sub(r"[*_`#>|]+", "", line).split())
             if not re.search(r"\w", line):
                 continue
-            lines.append(line if re.search(r"[.!?…,:;—–-][\"'»”)\]]*$", line) else line + ".")
+            lines.append(line if re.search(r"[.!?…,:;—–-][\"'»”)]*$|\]$", line) else line + ".")
         if lines:
             paragraph = " ".join(lines)
-            paragraphs.append(paragraph[0].upper() + paragraph[1:])
+            paragraphs.append(re.sub(r"^((?:\[[^\]]*\]\s*)*)(\w)", lambda m: m.group(1) + m.group(2).upper(), paragraph))
     return "\n\n".join(paragraphs)[:MAX_CHARS]
 
 
@@ -192,7 +226,7 @@ UZBEK = {"va", "bu", "men", "siz", "sen", "biz", "ha", "yo'q", "uchun", "bilan",
 
 def _language(text: str) -> str:
     """uz, ru or en. Without it the model guesses, and short Uzbek texts come out with a foreign accent."""
-    low = text.lower()
+    low = TAG.sub(" ", text).lower()
     cyrillic = len(re.findall(r"[а-яёўқғҳ]", low))
     if cyrillic > len(re.findall(r"[a-z]", low)):
         return "uz" if re.search(r"[ўқғҳ]", low) else "ru"
@@ -211,10 +245,13 @@ async def synthesize(text: str, tuned: tuple[float, float] | None = None) -> byt
     text = _clean_for_speech(text)
     if not text:
         raise RuntimeError("nothing to say")
+    tags = TAG.findall(text)
     model = settings.elevenlabs_tts_model
     body: dict = {"text": text, "model_id": model}
     if model.startswith("eleven_v4"):
         stability, similarity = tuned or await tune()
+        if tags and not tuned:
+            stability = min(stability, ACTED_STABILITY)
         body["language_code"] = _language(text)
         body["voice_settings"] = {"stability": stability, "similarity_boost": similarity}
     timeout = aiohttp.ClientTimeout(total=180)
@@ -224,8 +261,8 @@ async def synthesize(text: str, tuned: tuple[float, float] | None = None) -> byt
             if r.status != 200:
                 raise RuntimeError(f"ElevenLabs TTS {r.status}: {(await r.text())[:300]}")
             mp3 = await r.read()
-    log.info("Speech made: model %s, language %s, settings %s, %d characters.", model, body.get("language_code", "auto"),
-             body.get("voice_settings", "saved"), len(text))
+    log.info("Speech made: model %s, language %s, settings %s, tags %s, %d characters.", model, body.get("language_code", "auto"),
+             body.get("voice_settings", "saved"), tags or "none", len(text))
     return await _to_ogg_opus(mp3)
 
 
