@@ -40,7 +40,7 @@ Faqat egasi uchun buyruqlar:
 /status - model, xotira hajmi
 /allow @nom yoki id - boshqaga ham javob berish, /deny, /allowed - ro'yxat (istalgan chatda odamning xabariga reply qilib /allow yozsangiz ham bo'ladi)
 /connect - Telegram akkauntingizni ulash, /sync - holat, /disconnect
-/abduclaude on|off - istalgan chatda @abduclaude yoki #abduclaude yozsangiz, akkauntingizdan javob berish
+/abduclaude on|off - istalgan chatda @abduclaude yoki #abduclaude yozsangiz, akkauntingizdan javob berish ("ovozli qilib jo'nat" desangiz, ovozli xabar)
 /voice on|off|auto - ovozli javob
 /voices - ElevenLabs ovozlari, /voice_set <nomi> - tanlash, /voice_tune - eng o'xshash variantni tanlash
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+from array import array
 
 import aiohttp
 
@@ -31,6 +32,28 @@ ASK_VOICE = re.compile(
 
 # Next to a picture or a file, "o'qib ber" means "read what it says", so only a clear request for sound counts.
 ASK_VOICE_WITH_MEDIA = re.compile(r"\btts\b|ovozli|ovoz bilan|ovozda|ovozingda|голосом|out loud|aloud", re.IGNORECASE)
+
+
+# A clear request to send a voice note, used in the owner's own chats, where a wrong guess would send his voice to
+# someone. "narxini aytib ber" (tell) or "ovozli xabarni tushuntir" (explain that voice message) are not one.
+_SEND = r"(?:yubor|jo'nat|jonat|tashla|javob|ayt|o'qi|oqi|gapir|qil|yoz|ber|юбор|жўнат|ташла|жавоб|айт|ўқи|гапир|қил|ёз|бер)"
+VOICE_NOTE = re.compile(
+    r"\btts\b|\bovoz(?:im|ing)?da\b|\bovoz(?:im|ing)? bilan\b|\b(?:ovoz|овоз)(?:imni|ingni)?\s+" + _SEND
+    + r"|\b(?:ovozli|овозли)(?:\s+(?:xabar|habar|хабар))?(?:\s+(?:bilan|qilib|tarzda|билан|қилиб))?\s*(?:$|[.,!?:\n])"
+    + r"|\b(?:ovozli|овозли)(?!\s+(?:xabar|habar|хабар)\w*(?:ga|ni|da|dagi|ning|dan|га|ни|да|даги|нинг|дан)\b)(?:\s+[\w']+){0,3}?\s+" + _SEND
+    + r"|\b(?:ovozli|овозли)\s+(?:xabar|habar|хабар)\s+(?:bilan|qilib|билан|қилиб)"
+    + r"|\b(?:ovozli|овозли)\s+(?:xabar|habar|хабар)(?:da|ni|да|ни)\s+(?:javob|yubor|jo'nat|jonat|tashla|жавоб|юбор|жўнат|ташла)"
+    + r"|\baudio(?:\s+(?:xabar|habar|qilib|tarzida|javob))?\s+(?:yubor|jo'nat|jonat|tashla|javob|qil|yoz|ber)|\bgapirib\s+(?:yubor|jo'nat|tashla)"
+    + r"|голосом|(?:отправь|запиши|скинь|пришли|ответь)\s+(?:\w+\s+){0,2}голосов|озвуч"
+    + r"|(?:send|record|reply|answer)\b.{0,30}\bvoice\b|\b(?:by|with|as|in) (?:a )?voice\b|out loud",
+    re.IGNORECASE)
+# "turn it into text"
+TO_TEXT = re.compile(r"matnga|матнга|matn qil|transkri|transcri|расшифр|в текст", re.IGNORECASE)
+
+
+def asks_for_note(text: str) -> bool:
+    text = re.sub(r"[`´‘’ʻʼ]", "'", text)
+    return bool(VOICE_NOTE.search(text)) and not TO_TEXT.search(text)
 
 
 def enabled() -> bool:
@@ -108,9 +131,31 @@ async def want_voice(text: str, from_voice: bool, with_media: bool = False) -> b
         return False
     m = await mode()
     ask = ASK_VOICE_WITH_MEDIA if with_media else ASK_VOICE
-    want = m != "off" and (m == "on" or from_voice or bool(ask.search(text.replace("’", "'"))))
+    want = m != "off" and (m == "on" or from_voice or bool(ask.search(text.replace("’", "'"))) or asks_for_note(text))
     log.info("Voice reply: %s (mode %s, from voice %s)", "yes" if want else "no", m, from_voice)
     return want
+
+
+async def asked_for_voice(text: str) -> bool:
+    """For answers from the owner's account: a voice note only when the request asks for one (not in /voice on)."""
+    if not enabled() or not CURRENT["voice_id"] or await mode() == "off":
+        return False
+    return asks_for_note(text)
+
+
+async def shape(ogg: bytes) -> tuple[int, bytes]:
+    """(seconds, 100 loudness values 0-31) of a voice note, which Telegram shows as its length and wave."""
+    proc = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "pipe:0", "-ac", "1", "-ar", "8000", "-f", "s16le", "pipe:1",
+        stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    pcm, _ = await proc.communicate(ogg)
+    samples = array("h", pcm[: len(pcm) // 2 * 2])
+    if not samples:
+        return 1, bytes(100)
+    step = max(1, len(samples) // 100)
+    loud = [max(map(abs, samples[i * step:(i + 1) * step] or [0])) for i in range(100)]
+    top = max(loud) or 1
+    return max(1, round(len(samples) / 8000)), bytes(round(31 * x / top) for x in loud)
 
 
 EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D\u20E3]+")
@@ -123,6 +168,7 @@ def _clean_for_speech(text: str) -> str:
     text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
     text = re.sub(r"https?://\S+", "", text)
     text = EMOJI.sub("", text)
+    text = re.sub(r"(?<=\w)_(?=\w)", " ", text)  # voice_tune -> voice tune
     paragraphs = []
     for block in re.split(r"\n\s*\n", text):
         lines = []
