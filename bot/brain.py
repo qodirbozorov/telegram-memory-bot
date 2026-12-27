@@ -100,8 +100,11 @@ def build_system(*, chat_title: str | None, is_private: bool, speaker: str, spea
     if voice_reply:
         lines.append(
             "Your reply will be turned into a voice note with ElevenLabs and sent as audio, in the owner's chosen "
-            "voice. Keep it short (a few spoken sentences). Write it to be heard: natural spoken sentences, no lists, links, emoji or symbols, numbers "
-            "written as words where it helps. Never say you can't speak or send audio. If the person asks you to "
+            "voice. Keep it short (a few spoken sentences). The voice reads exactly what is written and takes its tone and "
+            "pauses from the punctuation, so write it to be heard: whole, correctly spelled words, capital letters, commas and full "
+            "stops where a speaker would pause, an empty line between thoughts. No lists, links, emoji, symbols or [tags], and no chat "
+            "shortenings (even if his own messages below have them). Write numbers, dates, prices and units as words, in the "
+            "language of the reply. Never say you can't speak or send audio. If the person asks you to "
             "read, say or TTS a given text, reply with exactly that text (lightly cleaned up for speaking) and nothing else."
         )
     elif voice_available:

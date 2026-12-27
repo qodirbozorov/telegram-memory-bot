@@ -42,7 +42,7 @@ Faqat egasi uchun buyruqlar:
 /connect - Telegram akkauntingizni ulash, /sync - holat, /disconnect
 /abduclaude on|off - istalgan chatda @abduclaude yoki #abduclaude yozsangiz, akkauntingizdan javob berish
 /voice on|off|auto - ovozli javob
-/voices - ElevenLabs ovozlari, /voice_set <nomi> - tanlash
+/voices - ElevenLabs ovozlari, /voice_set <nomi> - tanlash, /voice_tune - eng o'xshash variantni tanlash
 
 Rasm, stiker, aylana video, video, GIF yoki fayl yuboring (yoki ularga reply qiling) - ko'rib javob beraman.
 Jadval, grafik, rasm, Excel, Word yoki PDF so'rasangiz, yasab yuboraman.
@@ -409,7 +409,8 @@ async def cmd_voice(m: Message, command: CommandObject) -> None:
     names = {"on": "doim ovozli", "off": "faqat matn", "auto": "ovozli xabarga ovoz bilan, so'rasangiz ovoz bilan"}
     current = await tts.mode()
     await m.answer(f"Ovozli javob: {current} ({names[current]}).\nOvoz: {tts.CURRENT['name'] or 'tanlanmagan'}\n"
-                   "O'zgartirish: /voice on | off | auto. Ovozlar: /voices")
+                   f"Model: {settings.elevenlabs_tts_model}\n"
+                   "O'zgartirish: /voice on | off | auto. Ovozlar: /voices. Sozlash: /voice_tune")
 
 
 def _short(name: str, n: int = 24) -> str:
@@ -481,6 +482,46 @@ async def cmd_voice_set(m: Message, command: CommandObject) -> None:
         await m.answer("ElevenLabs bilan bog'lana olmadim.")
         return
     await m.answer(f"Endi ovoz: {v['name']}." if v else "Bunday ovoz topilmadi. Ro'yxat: /voices")
+
+
+TUNE_TEXT = ("Assalomu alaykum! Bugun sizga oddiy bir kun haqida gapirib bermoqchiman. Shoshilmasdan, xotirjam, "
+             "juda yaqin do'stim bilan suhbatlashayotgandek.")
+TUNE_NAMES = {"a": "1. ElevenLabs saytidagi standart", "b": "2. Ovozingizga eng yaqin", "c": "3. Jonliroq"}
+
+
+@router.message(Command("voice_tune"), F.from_user.id == settings.owner_id)
+async def cmd_voice_tune(m: Message, command: CommandObject, bot: Bot) -> None:
+    """The same text with each v4 setting, and buttons to keep the one that sounds best."""
+    if not tts.enabled() or not tts.CURRENT["voice_id"]:
+        await m.answer("Avval /voices bilan ovoz tanlang.")
+        return
+    if not settings.elevenlabs_tts_model.startswith("eleven_v4"):
+        await m.answer(f"Bu sozlash faqat eleven_v4 uchun, hozirgi model: {settings.elevenlabs_tts_model}.")
+        return
+    text = (command.args or "").strip()[:400] or TUNE_TEXT
+    try:
+        async with ChatActionSender.record_voice(chat_id=m.chat.id, bot=bot):
+            made = [await tts.synthesize(text, tuned) for tuned in tts.TUNES.values()]
+    except Exception:  # noqa: BLE001
+        log.exception("Voice samples failed")
+        await m.answer("Namunalarni yasab bo'lmadi. ElevenLabs kreditini tekshiring.")
+        return
+    for key, ogg in zip(tts.TUNES, made):
+        await m.answer_voice(BufferedInputFile(ogg, filename=f"{key}.ogg"), caption=TUNE_NAMES[key])
+    row = [InlineKeyboardButton(text=TUNE_NAMES[k][0], callback_data=f"vt:{k}") for k in tts.TUNES]
+    await m.answer("Qaysi biri sizga eng o'xshaydi?", reply_markup=InlineKeyboardMarkup(inline_keyboard=[row]))
+
+
+@router.callback_query(F.data.startswith("vt:"))
+async def on_tune_pick(cb: CallbackQuery) -> None:
+    key = (cb.data or "")[3:]
+    if not cb.from_user or cb.from_user.id != settings.owner_id or key not in tts.TUNES:
+        await cb.answer()
+        return
+    await set_setting("voice_tune", key)
+    await cb.answer("Saqlandi")
+    if cb.message:
+        await cb.message.answer(f"Endi shu variantda gapiraman: {TUNE_NAMES[key]}.")
 
 
 # ---------------- normal messages ----------------

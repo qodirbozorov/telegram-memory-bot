@@ -31,6 +31,7 @@ COMMANDS = [
     BotCommand(command="abduclaude", description="Akkauntdan javob: on/off"),
     BotCommand(command="sync", description="Sinxronlash holati"),
     BotCommand(command="voices", description="ElevenLabs ovozlari"),
+    BotCommand(command="voice_tune", description="Ovozni sozlash"),
 ]
 
 

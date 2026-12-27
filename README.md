@@ -145,13 +145,15 @@ voice isn't set up.
 ## Voice replies
 
 With `ELEVENLABS_API_KEY` set, the bot can answer with a voice note (ElevenLabs text-to-speech,
-model `eleven_v3`, which speaks Uzbek and Russian). At start it uses `ELEVENLABS_VOICE_ID` if set,
+model `eleven_v4`, which speaks Uzbek and Russian). At start it uses `ELEVENLABS_VOICE_ID` if set,
 otherwise the voice you chose with `/voice_set`, otherwise your own saved (cloned/generated)
 voice from your ElevenLabs account. The log shows which voice it picked, by name.
 
 - `/voice auto` (default): voice reply when you send a voice message or ask for one
   ("ovozli javob ber", "голосом"); `/voice on`: always; `/voice off`: never.
 - `/voices` lists your voices, `/voice_set <name>` picks one.
+- `/voice_tune [text]` sends the same text with three v4 settings (stability / similarity) and saves the one you pick.
+  The default is what the ElevenLabs site starts with (0.5 / 0.75).
 - Replies longer than `VOICE_TEXT_TOO_OVER` characters (700) also come as text.
 - The Dockerfile installs ffmpeg to turn the audio into a Telegram voice note.
 

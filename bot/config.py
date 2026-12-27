@@ -111,7 +111,7 @@ class Settings:
 
     # Voice replies (ElevenLabs Text-to-Speech). Empty voice id = your own saved voice from your account.
     elevenlabs_voice_id: str = field(default_factory=lambda: os.getenv("ELEVENLABS_VOICE_ID", "").strip())
-    elevenlabs_tts_model: str = field(default_factory=lambda: os.getenv("ELEVENLABS_TTS_MODEL", "eleven_v3").strip())
+    elevenlabs_tts_model: str = field(default_factory=lambda: os.getenv("ELEVENLABS_TTS_MODEL", "eleven_v4").strip())
     # auto = answer in voice when you send a voice or ask for one; on = always; off = never. /voice changes it.
     voice_reply_mode: str = field(default_factory=lambda: os.getenv("VOICE_REPLY_MODE", "auto").strip().lower())
     # Replies longer than this are sent as text too (the voice note still comes).

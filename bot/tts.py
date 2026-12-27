@@ -13,7 +13,11 @@ from .db import get_setting, set_setting
 log = logging.getLogger(__name__)
 API = "https://api.elevenlabs.io/v1"
 OWN_CATEGORIES = {"cloned", "generated", "professional"}
-MAX_CHARS = 4500  # eleven_v3 takes up to 5000 characters per request
+MAX_CHARS = 4500  # about 5 minutes of speech
+
+# (stability, similarity) for Eleven v4, which has only these two controls. The first one is what the ElevenLabs
+# site starts with; /voice_tune sends one sample of each and saves the one that is picked.
+TUNES = {"a": (0.5, 0.75), "b": (0.5, 0.95), "c": (0.3, 0.85)}
 
 # The voice in use: {"voice_id": ..., "name": ...}. Filled by choose_voice() at start-up.
 CURRENT: dict[str, str] = {"voice_id": "", "name": ""}
@@ -109,17 +113,64 @@ async def want_voice(text: str, from_voice: bool, with_media: bool = False) -> b
     return want
 
 
+EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D\u20E3]+")
+
+
 def _clean_for_speech(text: str) -> str:
+    """The text as it should be read. The voice takes its pauses and tone from punctuation and paragraphs, so
+    those stay (and are added where a line has none); Markdown, links and emoji go."""
+    text = re.sub(r"(?<=\w)[`´‘’ʻʼ](?=\w)", "'", text)  # o`zbek, oʻzbek, o‘zbek -> o'zbek
+    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
     text = re.sub(r"https?://\S+", "", text)
-    text = re.sub(r"[*_`#>|]+", "", text)
-    return " ".join(text.split())[:MAX_CHARS]
+    text = EMOJI.sub("", text)
+    paragraphs = []
+    for block in re.split(r"\n\s*\n", text):
+        lines = []
+        for line in block.splitlines():
+            line = re.sub(r"^\s*(?:[-•*]|#+|>)\s+", "", line)
+            line = " ".join(re.sub(r"[*_`#>|]+", "", line).split())
+            if not re.search(r"\w", line):
+                continue
+            lines.append(line if re.search(r"[.!?…,:;—–-][\"'»”)\]]*$", line) else line + ".")
+        if lines:
+            paragraph = " ".join(lines)
+            paragraphs.append(paragraph[0].upper() + paragraph[1:])
+    return "\n\n".join(paragraphs)[:MAX_CHARS]
 
 
-async def synthesize(text: str) -> bytes:
+ENGLISH = {"the", "and", "are", "you", "of", "to", "this", "that", "for", "with", "hello", "hi", "what", "have", "was",
+           "not", "your", "my", "we", "how"}
+UZBEK = {"va", "bu", "men", "siz", "sen", "biz", "ha", "yo'q", "uchun", "bilan", "bor", "salom", "nima", "qanday",
+         "kerak", "edi", "ham", "emas", "deb", "shu"}
+
+
+def _language(text: str) -> str:
+    """uz, ru or en. Without it the model guesses, and short Uzbek texts come out with a foreign accent."""
+    low = text.lower()
+    cyrillic = len(re.findall(r"[а-яёўқғҳ]", low))
+    if cyrillic > len(re.findall(r"[a-z]", low)):
+        return "uz" if re.search(r"[ўқғҳ]", low) else "ru"
+    words = re.findall(r"[a-z']+", low)
+    return "en" if sum(w in ENGLISH for w in words) > sum(w in UZBEK or "o'" in w or "g'" in w for w in words) else "uz"
+
+
+async def tune() -> tuple[float, float]:
+    return TUNES.get(await get_setting("voice_tune"), TUNES["a"])
+
+
+async def synthesize(text: str, tuned: tuple[float, float] | None = None) -> bytes:
     """Text -> OGG/Opus bytes ready for Telegram's send_voice."""
     if not CURRENT["voice_id"]:
         raise RuntimeError("no voice chosen")
-    body = {"text": _clean_for_speech(text), "model_id": settings.elevenlabs_tts_model}
+    text = _clean_for_speech(text)
+    if not text:
+        raise RuntimeError("nothing to say")
+    model = settings.elevenlabs_tts_model
+    body: dict = {"text": text, "model_id": model}
+    if model.startswith("eleven_v4"):
+        stability, similarity = tuned or await tune()
+        body["language_code"] = _language(text)
+        body["voice_settings"] = {"stability": stability, "similarity_boost": similarity}
     timeout = aiohttp.ClientTimeout(total=180)
     async with aiohttp.ClientSession(timeout=timeout) as s:
         async with s.post(f"{API}/text-to-speech/{CURRENT['voice_id']}",
@@ -127,13 +178,15 @@ async def synthesize(text: str) -> bytes:
             if r.status != 200:
                 raise RuntimeError(f"ElevenLabs TTS {r.status}: {(await r.text())[:300]}")
             mp3 = await r.read()
+    log.info("Speech made: model %s, language %s, settings %s, %d characters.", model, body.get("language_code", "auto"),
+             body.get("voice_settings", "saved"), len(text))
     return await _to_ogg_opus(mp3)
 
 
 async def _to_ogg_opus(mp3: bytes) -> bytes:
     proc = await asyncio.create_subprocess_exec(
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", "pipe:0",
-        "-c:a", "libopus", "-b:a", "48k", "-ac", "1", "-ar", "48000", "-f", "ogg", "pipe:1",
+        "-c:a", "libopus", "-b:a", "96k", "-ac", "1", "-ar", "48000", "-f", "ogg", "pipe:1",
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     )
     out, err = await proc.communicate(mp3)
